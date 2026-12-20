@@ -345,8 +345,76 @@ static PRESENTER: Mutex<Option<Presenter>> = Mutex::new(None);
 
 /// A 3D layer drawn under the picture: called at every shown frame with the open backend, the picture's size
 /// and its pixels (palette indices, which it may change: a frame tag it put there); draws the layer and returns
-/// the index that marks where it shows through, or None (the picture alone).
-pub type Underlay = fn(&mut dyn crate::glide::Backend, (u32, u32), &mut [u8]) -> Option<u8>;
+/// the indices where it shows through, or None (the picture alone).
+pub type Underlay = fn(&mut dyn crate::glide::Backend, (u32, u32), &mut [u8]) -> Option<Layer>;
+
+/// Where the 3D layer shows through the picture: `key` as it is; each of `shades` (index, alpha 0-255, 0 =
+/// unused) darkened by black at that alpha (the game's translucent boxes and shadows drawn over the key).
+#[derive(Clone, Copy, Debug)]
+pub struct Layer {
+    pub key: u8,
+    pub shades: [(u8, u8); 4],
+    /// Black over the whole 3D layer, alpha 0-255 (a fade).
+    pub dim: u8,
+}
+
+impl Layer {
+    fn through(&self, i: u8) -> bool {
+        i == self.key || self.shades.iter().any(|s| s.1 != 0 && s.0 == i)
+    }
+
+    /// The black layer under the shaded pixels, cut to their bounding box.
+    fn shade_sprite(&self, pixels: &[u8], w: u32, h: u32) -> Option<crate::glide::Sprite2D> {
+        let alpha = |i: u8| self.shades.iter().find(|s| s.1 != 0 && s.0 == i).map(|s| s.1);
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for (n, &i) in pixels.iter().enumerate() {
+            if alpha(i).is_some() {
+                let (x, y) = (n as u32 % w, n as u32 / w);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (bw, bh) = (x1 - x0, y1 - y0);
+        let mut rgba = Vec::with_capacity((bw * bh) as usize);
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ ((x0 as u64) << 48 | (y0 as u64) << 32 | (bw as u64) << 16 | bh as u64);
+        for y in y0..y1 {
+            let row = &pixels[(y * w + x0) as usize..(y * w + x1) as usize];
+            // under the picture's own pixels (text over the shade) the layer carries the shade beside them: they
+            // hide it anyway, and a hole there shows the 3D undimmed when the layer is stretched over the
+            // widescreen sides (ghost letters 1.2 times wide around "Play again?")
+            let mut carry = row.iter().find(|&&i| self.through(i)).map_or(0, |&i| alpha(i).unwrap_or(0));
+            for &i in row {
+                let a = if i == self.key {
+                    0
+                } else if let Some(a) = alpha(i) {
+                    a
+                } else {
+                    carry
+                };
+                carry = a;
+                hash = (hash ^ a as u64).wrapping_mul(0x0100_0000_01b3);
+                rgba.push((a as u32) << 24);
+            }
+        }
+        let pic = std::sync::Arc::new(crate::glide::Picture { key: hash, w: bw, h: bh, rgba });
+        // shading the picture's whole width (the "Play again?" screen) shades the widescreen sides too
+        let anchor = if x0 == 0 && x1 == w { 2 } else { 0 };
+        Some(crate::glide::Sprite2D { pic, dst: [x0 as f32, y0 as f32, bw as f32, bh as f32], clip: [x0 as i32, y0 as i32, x1 as i32, y1 as i32], anchor })
+    }
+
+    /// Black over the whole view (widescreen sides included) for `dim`.
+    fn dim_sprite(&self, w: u32, h: u32) -> Option<crate::glide::Sprite2D> {
+        if self.dim == 0 {
+            return None;
+        }
+        let (pw, ph) = (128u32, 96u32);
+        let rgba = vec![(self.dim as u32) << 24; (pw * ph) as usize];
+        let pic = std::sync::Arc::new(crate::glide::Picture { key: 0xd1a0_0000_0000_0000 | self.dim as u64, w: pw, h: ph, rgba });
+        Some(crate::glide::Sprite2D { pic, dst: [0.0, 0.0, w as f32, h as f32], clip: [0, 0, w as i32, h as i32], anchor: 2 })
+    }
+}
 static UNDERLAY: std::sync::OnceLock<Underlay> = std::sync::OnceLock::new();
 
 pub fn set_underlay(f: Underlay) {
@@ -387,7 +455,7 @@ pub fn frame() {
             p.opened = Some((w, h));
         }
         // a 3D layer under the picture (Screamer stage 4): the palette index that marks "3D here"
-        let key = UNDERLAY.get().and_then(|f| f(b.as_mut(), (w, h), &mut p.pixels));
+        let layer = UNDERLAY.get().and_then(|f| f(b.as_mut(), (w, h), &mut p.pixels));
         let mut lut = [0u16; 256];
         for (l, &c) in lut.iter_mut().zip(pal.iter()) {
             let [r, g, b] = rgb8(c);
@@ -396,12 +464,13 @@ pub fn frame() {
         p.px.clear();
         p.px.extend(p.pixels.iter().map(|&i| lut[i as usize]));
         p.mask.clear();
-        match key {
-            Some(k) => p.mask.extend(p.pixels.iter().map(|&i| i != k)),
+        match layer {
+            Some(l) => p.mask.extend(p.pixels.iter().map(|&i| !l.through(i))),
             None => p.mask.resize(p.px.len(), true),
         }
+        let sprites: Vec<_> = layer.iter().flat_map(|l| [l.dim_sprite(w, h), l.shade_sprite(&p.pixels, w, h)]).flatten().collect();
         let part = crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 };
-        b.lfb_write((0, 0, w, h), &p.px, &p.mask, &[part], None, &[]);
+        b.lfb_write((0, 0, w, h), &p.px, &p.mask, &[part], None, &sprites);
         b.swap(1);
     }
     if let Some((dir, every)) = &p.dump {
@@ -421,6 +490,12 @@ pub fn frame() {
                 let path = dir.join(format!("vga{:04}_{ms:07}ms.ppm", p.dumped));
                 if let Err(e) = std::fs::write(&path, ppm) {
                     crate::warn!("VGA dump {}: {e}", path.display());
+                }
+                if std::env::var_os("SR_VGA_DUMP_RAW").is_some() {
+                    // the palette indices too: 768 bytes of 6-bit DAC values, then w x h indices
+                    let mut raw: Vec<u8> = pal.iter().flatten().copied().collect();
+                    raw.extend_from_slice(&p.pixels);
+                    let _ = std::fs::write(path.with_extension("idx"), raw);
                 }
                 p.dumped += 1;
             }

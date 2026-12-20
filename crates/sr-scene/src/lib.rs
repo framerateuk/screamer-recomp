@@ -328,6 +328,11 @@ pub enum Layer {
     /// already); no depth written. The game, drawing without a depth buffer, shows these over
     /// the water by its drawing order (`docs/re/native/water.md`).
     Reflection,
+    /// Drawn as [`Layer::World`], but depth tested and written as if `push` world units
+    /// farther from the camera: parts of a moving object that the game paints first, under
+    /// the object's other parts, and that would otherwise poke through them (Screamer's
+    /// black wheel-arch panels, "fai", wider than the body around the wheels).
+    Under { push: f32 },
 }
 
 /// Back-face culling: which on-screen winding is removed (screen y down).

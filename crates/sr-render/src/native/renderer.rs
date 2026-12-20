@@ -917,6 +917,8 @@ impl NativeRenderer {
             }
             let (pull, stand) = match m.layer {
                 Layer::Decal { pull, stand } => (pull.max(1e-3), stand),
+                // pushed back: a negative pull (native.hlsl)
+                Layer::Under { push } => (-push.max(0.0), None),
                 _ => (0.0, None),
             };
             if stand.is_some() {
@@ -931,8 +933,8 @@ impl NativeRenderer {
                 (Layer::Sky, _) => Pass::Sky,
                 (Layer::Decal { .. }, _) => Pass::Decal,
                 (Layer::Reflection, _) => Pass::Reflection,
-                (Layer::World | Layer::Water, true) => Pass::Blended,
-                (Layer::World | Layer::Water, false) => Pass::Opaque,
+                (Layer::World | Layer::Water | Layer::Under { .. }, true) => Pass::Blended,
+                (Layer::World | Layer::Water | Layer::Under { .. }, false) => Pass::Opaque,
             };
             let w = |x: Wrap| (x == Wrap::Clamp) as u8;
             keys.push(BatchKey {

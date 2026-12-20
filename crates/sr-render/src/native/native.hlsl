@@ -216,8 +216,9 @@ PsIn vs_main(VsIn v)
         if (g < 0.0 && f.y < g)
             zt = z * (g / f.y);
     }
-    float zd = pull > 0.0 ? max(zt - pull, z * 0.25) : z;
-    float zc = pull > 0.0 ? (zd > 0.0 ? offset.w * z / zd : 4.0 * offset.w) : offset.w;
+    // a negative pull (Layer::Under): as if -pull units farther, for vertices in front of the eye
+    float zd = pull > 0.0 ? max(zt - pull, z * 0.25) : (pull < 0.0 ? z - pull : z);
+    float zc = pull > 0.0 ? (zd > 0.0 ? offset.w * z / zd : 4.0 * offset.w) : (pull < 0.0 && z > 0.0 ? offset.w * z / zd : offset.w);
     PsIn o;
     o.pos = float4(e.x * proj.x + z * proj.y, e.y * proj.z + z * proj.w, zc, z);
     o.color = v.color;
