@@ -8,10 +8,6 @@
 //! +0Ch height; a frame list is a count, the average colour, then one texel offset per frame, into the same
 //! block: 8-bit texels in rows of 256 bytes (the texture's u wraps inside its row), shown through the DAC
 //! palette. The rasteriser's texel is `(u, v) * (width, height) / 256` (STARTH `d5643`), as Rally's.
-//!
-//! `SR_S1_SCENE_CHECK=1` (diagnostics): builds the scene once in a race and then compares every part the engine
-//! transforms (observer after the transform's call) with the scene: each vertex through the object's transform
-//! and the camera against the engine's view position. Summaries go to the log (`s1 scene: check`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -34,12 +30,6 @@ pub struct Addrs {
     pub camera: u32,
     /// Projection centre row.
     pub cy: u32,
-    /// The object block (`+0` model, `+10h` part data, `+18h` vertex list, `+D8h` object as listed).
-    pub block: u32,
-    /// View positions of the transformed vertices: 12 bytes per vertex (x, y, z dwords).
-    pub view_pos: u32,
-    /// The instruction after the transform's call (`81b35 call 835c0` in STARTH).
-    pub after_transform: u32,
     /// The world draw (`81ab0`: sky, cells, moving objects, sort, draw), the sky (`83ca8`), the cells'
     /// collection (`83354`: (distance, object) pairs from `list`, count at `count`).
     pub world_fn: u32,
@@ -81,9 +71,6 @@ pub const STARTH: Addrs = Addrs {
     models: 0x121540,
     camera: 0x8a7ac,
     cy: 0x8a7dc,
-    block: 0x84454,
-    view_pos: 0x5f308,
-    after_transform: 0x81b3a,
     world_fn: 0x81ab0,
     sky_fn: 0x83ca8,
     cells_fn: 0x83354,
@@ -110,9 +97,6 @@ pub const STARTL: Addrs = Addrs {
     models: 0x12153c,
     camera: 0x8a4fc,
     cy: 0x8a52c,
-    block: 0x841a4,
-    view_pos: 0x5f0c8,
-    after_transform: 0x818fa,
     world_fn: 0x81870,
     sky_fn: 0x83a68,
     cells_fn: 0x83114,
@@ -147,30 +131,10 @@ pub fn addrs() -> Option<&'static Addrs> {
     ADDRS.get()
 }
 
-fn check_wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("SR_S1_SCENE_CHECK").is_ok_and(|v| v != "0"))
-}
-
 /// Install for one program (`cstart == 1`: STARTL).
 pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
     let a = if startl { STARTL } else { STARTH };
     let _ = ADDRS.set(a);
-    if check_wanted() {
-        m.install_observer("s1 scene check (after the part transform)", a.after_transform, after_transform)?;
-    }
-    if dots_wanted() && !startl {
-        m.install_observer("s1 native: world draw (camera, scene)", a.world_fn, world_draw)?;
-        m.install_observer("s1 dots: after the world draw", 0x1fffc, dots)?;
-        if !check_wanted() {
-            m.install_observer("s1 dots: cy probe (after the part transform)", a.after_transform, cy_probe)?;
-        }
-        if std::env::var_os("SR_S1_NATIVE_TYPES").is_some() {
-            m.install_observer("s1 dots: polygon dispatch (types logged)", 0x843b0, poly_types)?;
-        }
-        crate::info!("s1 dots: on");
-        return Ok(());
-    }
     if native_override() != Some(false) {
         if startl {
             crate::info!("s1 native: STARTH only for now (STARTL draws its own world)");
@@ -183,9 +147,6 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
             // the rasteriser's dispatch: under the native view the see-through polygons (type E0h: the shadows,
             // which darken what is under them) are skipped
             m.install_observer("s1 native: polygon dispatch (see-through types skipped)", 0x843b0, poly_types)?;
-            if std::env::var_os("SR_S1_ORDER_LOG").is_some() {
-                m.install_observer("s1 native: polygon order pick (logged)", 0x8a848, order_probe)?;
-            }
             crate::info!("s1 native: hooks in ({})", match native_override() { Some(_) => "forced on by SR_S1_NATIVE", None => "the renderer setting decides at each race's start" });
         }
     }
@@ -194,19 +155,10 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
 
 /// The world through the native renderer (the Claude Renderer): by the renderer setting
 /// (`native::frame::requested`), read at each race's start. `SR_S1_NATIVE` (tests) overrides it: `0` off (the
-/// hooks not even installed), anything else on; `SR_S1_NATIVE=fake` (diagnostics, for headless runs without a
-/// renderer): the game skips its sky and world as if the native view were drawn.
+/// hooks not even installed), anything else on.
 fn native_override() -> Option<bool> {
     static V: OnceLock<Option<bool>> = OnceLock::new();
     *V.get_or_init(|| std::env::var("SR_S1_NATIVE").ok().map(|v| v.trim() != "0"))
-}
-/// `SR_S1_DOTS=1` (diagnostics, STARTH, without the native view): the scene's vertices projected with the
-/// native view's camera drawn as dots over the game's own picture, to see that they sit on its world.
-fn dots_wanted() -> bool {
-    std::env::var("SR_S1_DOTS").is_ok_and(|v| v != "0")
-}
-fn native_fake() -> bool {
-    std::env::var("SR_S1_NATIVE").is_ok_and(|v| v == "fake")
 }
 
 fn rd(a: u32) -> u32 {
@@ -227,7 +179,7 @@ pub struct Build {
     pub part_meshes: Vec<Vec<Option<u32>>>,
     /// The same parts as the painter draws them: per part slot its 16 order meshes and its centre (part +4).
     pub part_orders: Vec<Vec<Option<PaintPart>>>,
-    /// Per static: the object's address (for the check).
+    /// Per static: the object's address (the moved-statics count in the log).
     pub objects: Vec<u32>,
     /// Objects of animated models (model +10h >= 0) and their meshes: placed per frame.
     pub animated: Vec<(u32, u32)>,
@@ -461,11 +413,6 @@ pub fn build(m: &Machine) -> Option<Build> {
     let started = std::time::Instant::now();
     let pal = palette_of(&game_palette(m, a));
     let light = blend_rows(m, a, &pal);
-    if let (Some(l), Some(_)) = (&light, std::env::var_os("SR_S1_SHADOW_LOG")) {
-        for t in (0..0x50).step_by(4) {
-            crate::info!("s1 shadow: row {t:#04x} fitted: colour {:?} factor {}", l[t].0, l[t].1);
-        }
-    }
     let mut b = Build::default();
     let mut scene = SceneData::default();
     let sc = &mut scene;
@@ -498,33 +445,9 @@ pub fn build(m: &Machine) -> Option<Build> {
                 return None;
             }
             let first = rd(mt + fl + 8);
-            if std::env::var_os("SR_S1_ANIM_LOG").is_some() && (rd(mt + fl) > 1 || ty & 0xf0 == 0xa0) {
-                crate::info!("s1 anim: material {w:#x} type {ty:#x} {tw}x{th}: {} frames, +4 {:#x}", rd(mt + fl), rd(mt + fl + 4));
-            }
-            if std::env::var_os("SR_S1_TEX_DUMP").is_some() {
-                let list: Vec<String> = (0..8).map(|k| format!("{:x}", rd(mt + fl + 4 * k))).collect();
-                crate::info!("s1 scene: material {w:#x} type {ty:#x} {tw}x{th}: list at {fl:#x}: {}", list.join(" "));
-            }
             let tex = texture(mt + first, tw.min(256), th, &pal)?;
-            // SR_S1_TEX_DUMP=<dir> (diagnostics): each material's texture as t<type>_<word>.ppm
-            if let Some(dir) = std::env::var_os("SR_S1_TEX_DUMP") {
-                let mut out = format!("P6\n{} {}\n255\n", tex.width, tex.height).into_bytes();
-                for &i in &tex.pixels {
-                    let c = if i == 0 && ty & 0xf0 == 0x40 { 0xff00ff } else { pal[i as usize] };
-                    out.extend([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
-                }
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("t{ty:02x}_{w:05x}_f{fl:x}.ppm")), out);
-            }
             // lights and shadows (type E0h: the pixel under each texel through the blend table's row for it)
             if ty & 0xf0 == 0xe0 {
-                if std::env::var_os("SR_S1_SHADOW_LOG").is_some() {
-                    let mut hist = [0u32; 256];
-                    for &i in &tex.pixels {
-                        hist[i as usize] += 1;
-                    }
-                    let used: Vec<(u8, u32)> = (0..=255u8).filter(|&i| hist[i as usize] > 0).map(|i| (i, hist[i as usize])).collect();
-                    crate::info!("s1 shadow: material {w:#x} type {ty:#x} {}x{} frames {} texels {used:?}", tex.width, tex.height, rd(mt + fl));
-                }
                 // the lights and shadows: each texel's row of the blend table as (colour, factor), drawn
                 // as out = colour + under x factor, in the painter's order with the cars
                 let rows = light.as_ref()?;
@@ -553,15 +476,6 @@ pub fn build(m: &Machine) -> Option<Build> {
                 sc.texture_frames.push(ti);
                 for f in 1..count {
                     let t = texture(mt + rd(mt + fl + 8 + 4 * f), tw.min(256), th, &pal).unwrap_or_else(|| sc.textures[ti as usize].clone());
-                    if let Some(dir) = std::env::var_os("SR_S1_TEX_DUMP") {
-                        // (index 0, the see-through texels, as magenta)
-                        let mut out = format!("P6\n{} {}\n255\n", t.width, t.height).into_bytes();
-                        for &i in &t.pixels {
-                            let c = if i == 0 { 0xff00ff } else { pal[i as usize] };
-                            out.extend([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
-                        }
-                        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("t{ty:02x}_{w:05x}_frame{f}.ppm")), out);
-                    }
                     sc.texture_frames.push(sc.textures.len() as u32);
                     sc.textures.push(t);
                 }
@@ -613,11 +527,8 @@ pub fn build(m: &Machine) -> Option<Build> {
     }
     let moving_models: std::collections::BTreeSet<u32> = moving_objects(m, a).into_iter().map(rd).collect();
     let (mut polys, mut skipped, mut folded, mut lifted) = (0u32, 0u32, 0u32, 0u32);
-    // diagnostics (SR_S1_CAR_VIEWS): each car part's model, slot, name and placement
-    let mut part_info: Vec<(u32, u32, String, Affine)> = Vec::new();
     let mut under_mats: BTreeMap<u32, u32> = BTreeMap::new();
     let mut decal_mats: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut xparts: Vec<(u32, String, u32, [f64; 3], f64, [f64; 3], [f64; 3])> = Vec::new();
     for i in 0..n_models {
         let md = rd(t + 4 * i);
         let np = rd(md + 0x14).min(16);
@@ -672,31 +583,6 @@ pub fn build(m: &Machine) -> Option<Build> {
             // to its visible side
             let lift: BTreeMap<u32, f32> = if per_part { overlay_levels(pd, vl, &seen) } else { BTreeMap::new() };
             lifted += lift.values().filter(|&&l| l > 0.0).count() as u32;
-            if per_part && std::env::var_os("SR_S1_CAR_LOG").is_some() {
-                let name = rd(pd + 0x68).to_le_bytes().iter().take_while(|&&b| b != 0).map(|&b| b as char).collect::<String>();
-                for &po in &seen {
-                    let pr = pd + po;
-                    let nv = unsafe { mem::rd16(pr + 6) } as u32;
-                    if !(3..=8).contains(&nv) {
-                        continue;
-                    }
-                    let nl = [rd(pr + 0x14), rd(pr + 0x18), rd(pr + 0x1c)].map(|v| v as i32 as f64 / 16384.0);
-                    let nw = [0, 1, 2].map(|r| (0..3).map(|c| place.r[r][c] * nl[c]).sum::<f64>());
-                    let (mut lo, mut hi, mut d) = ([f64::MAX; 3], [f64::MIN; 3], 0.0);
-                    for j in 0..nv {
-                        let vo = unsafe { mem::rd16(pr + 8 + 2 * j) } as u32;
-                        let v = place.apply([rd16s(vl + vo), rd16s(vl + vo + 2), rd16s(vl + vo + 4)].map(|c| c as f64));
-                        if j == 0 {
-                            d = nw[0] * v[0] + nw[1] * v[1] + nw[2] * v[2];
-                        }
-                        for c in 0..3 {
-                            lo[c] = lo[c].min(v[c]);
-                            hi[c] = hi[c].max(v[c]);
-                        }
-                    }
-                    xparts.push((k, name.clone(), po, nw, d, lo, hi));
-                }
-            }
             for po in seen {
                 let pr = pd + po;
                 if !mem::readable(pr, 0x24) {
@@ -704,33 +590,15 @@ pub fn build(m: &Machine) -> Option<Build> {
                 }
                 let w = unsafe { mem::rd16(pr + 4) } as u32;
                 let n = unsafe { mem::rd16(pr + 6) } as u32;
-                if per_part && std::env::var_os("SR_S1_CAR_LOG").is_some() {
-                    let ty = if mem::readable(mt + w, 16) { rd(mt + w) } else { u32::MAX };
-                    let fl = if mem::readable(mt + w, 16) { rd(mt + w + 4) } else { 0 };
-                    crate::info!("s1 car: model {i} part {k} pflags {:#x} poly {po:#x} w0 {:#06x} c {:#06x} n {n} w {w:#x} type {ty:#x} fl {fl:#x} nrm {} {} {}", rd(pd + 0x18), unsafe { mem::rd16(pr) }, unsafe { mem::rd16(pr + 2) }, rd(pr + 0x14) as i32, rd(pr + 0x18) as i32, rd(pr + 0x1c) as i32);
-                }
                 if !(3..=8).contains(&n) {
                     skipped += 1;
                     continue;
                 }
-                // SR_S1_FAI_COLOUR=<palette index> (diagnostics): the cars' inner box (part "fai") in that colour
-                let fai_colour = if under && std::env::var_os("SR_S1_FAI_COLOUR").is_some() {
-                    // the palette's most magenta entry
-                    (0..=255u8).max_by_key(|&i| {
-                        let c = pal[i as usize];
-                        ((c >> 16) & 0xff) as i32 + (c & 0xff) as i32 - 2 * ((c >> 8) & 0xff) as i32
-                    })
-                } else {
-                    None
-                };
-                let Some(mi) = material(w, fai_colour.unwrap_or(unsafe { mem::rd8(pr + 2) }), sc) else {
+                let Some(mi) = material(w, unsafe { mem::rd8(pr + 2) }, sc) else {
                     skipped += 1;
                     continue;
                 };
                 let nrm = [rd(pr + 0x14) as i32 as f32 / 16384.0, rd(pr + 0x18) as i32 as f32 / 16384.0, rd(pr + 0x1c) as i32 as f32 / 16384.0];
-                if per_part && std::env::var_os("SR_S1_ANIM_LOG").is_some() && rd(mt + w) & 0xf0 == 0xa0 {
-                    crate::info!("s1 anim: moving model {i} part {k} polygon with type A0h material {w:#x}");
-                }
                 // folded polygons: the game draws or culls a polygon whole, by its record normal (`83843`); a
                 // fan triangle facing against that normal (a few twisted quads per car, folded 170-176
                 // degrees: holes in the sides, an arch's black over a tyre) is turned to face with it
@@ -827,15 +695,6 @@ pub fn build(m: &Machine) -> Option<Build> {
             // the painter's meshes: one per polygon order of the part (`8a848` picks one by the eye's octant),
             // the polygons in that order, as decals (drawn in submission order, no depth among themselves)
             if per_part && !poly_cache.is_empty() {
-                if std::env::var_os("SR_S1_CAR_LOG").is_some() {
-                    let lens: Vec<usize> = (0..16u32)
-                        .map(|o| {
-                            let ord = pd + rd(pd + 0x28 + 4 * o);
-                            (0..4096u32).take_while(|&j| mem::readable(ord + 2 * j, 2) && rd16s(ord + 2 * j) > 0).count()
-                        })
-                        .collect();
-                    crate::info!("s1 orders: model {i} part {k} total {} lens {lens:?}", poly_cache.len());
-                }
                 let mut poly_mesh: BTreeMap<u32, PaintPoly> = BTreeMap::new();
                 let mut orders: Vec<Vec<PaintPoly>> = Vec::with_capacity(16);
                 for o in 0..16u32 {
@@ -850,13 +709,6 @@ pub fn build(m: &Machine) -> Option<Build> {
                             break;
                         }
                         let Some((mi, raw, flip)) = poly_cache.get(&(po as u32)) else {
-                            if std::env::var_os("SR_S1_CAR_LOG").is_some() {
-                                let pr = pd + po as u32;
-                                let (w, n) = unsafe { (mem::rd16(pr + 4) as u32, mem::rd16(pr + 6) as u32) };
-                                let e = mt + w;
-                                let (ty, fl) = if mem::readable(e, 8) { (rd(e), rd(e + 4)) } else { (u32::MAX, 0) };
-                                crate::info!("s1 dropped: model {i} part {k} poly {po:#x} n {n} w {w:#x} type {ty:#x} fl {fl:#x} colour {}", unsafe { mem::rd8(pr + 2) });
-                            }
                             continue;
                         };
                         let p = poly_mesh.entry(po as u32).or_insert_with(|| {
@@ -882,17 +734,6 @@ pub fn build(m: &Machine) -> Option<Build> {
                 }
                 part_orders[k as usize] = Some(PaintPart { orders, centre: [rd16s(pd + 4), rd16s(pd + 6), rd16s(pd + 8)].map(|c| c as f64), name: rd(pd + 0x68) });
             }
-            if per_part && std::env::var_os("SR_S1_CAR_LOG").is_some() && !pverts.is_empty() {
-                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                for v in &pverts {
-                    for c in 0..3 {
-                        lo[c] = lo[c].min(v.pos[c]);
-                        hi[c] = hi[c].max(v.pos[c]);
-                    }
-                }
-                let name = rd(pd + 0x68).to_le_bytes().iter().take_while(|&&b| b != 0).map(|&b| b as char).collect::<String>();
-                crate::info!("s1 partbox: model {i} part {k} {name} flags {:#x} centre {} {} {} box {lo:?}..{hi:?} place {:?}", rd(pd + 0x18), rd16s(pd + 4), rd16s(pd + 6), rd16s(pd + 8), place.t);
-            }
             if !pverts.is_empty() {
                 let mut mesh = Mesh { vertices: pverts, ..Default::default() };
                 for (mi, idx) in pranges {
@@ -900,27 +741,9 @@ pub fn build(m: &Machine) -> Option<Build> {
                     mesh.indices.extend(idx);
                     mesh.ranges.push(MeshRange { material: mi, indices: s..mesh.indices.len() as u32 });
                 }
-                let name = rd(pd + 0x68).to_le_bytes().iter().take_while(|&&b| b != 0).map(|&b| b as char).collect::<String>();
-                part_info.push((i, k, name, place));
                 part_meshes[k as usize] = Some(sc.meshes.len() as u32);
                 sc.meshes.push(mesh);
             }
-        }
-        if !xparts.is_empty() {
-            let mut pairs = Vec::new();
-            for (a, pa) in xparts.iter().enumerate() {
-                for pb in &xparts[a + 1..] {
-                    if pa.0 == pb.0 {
-                        continue;
-                    }
-                    let dot = pa.3[0] * pb.3[0] + pa.3[1] * pb.3[1] + pa.3[2] * pb.3[2];
-                    if dot > 0.995 && (pa.4 - pb.4).abs() < 1.0 && (0..3).all(|c| pa.5[c] <= pb.6[c] + 0.5 && pb.5[c] <= pa.6[c] + 0.5) {
-                        pairs.push(format!("{}:{:#x}/{}:{:#x}", pa.1, pa.2, pb.1, pb.2));
-                    }
-                }
-            }
-            crate::info!("s1 xpart: model {i}: {} coplanar pairs across parts: {}", pairs.len(), pairs.join(" "));
-            xparts.clear();
         }
         b.part_meshes.push(part_meshes);
         b.part_orders.push(part_orders);
@@ -991,78 +814,6 @@ pub fn build(m: &Machine) -> Option<Build> {
             }
         }
     }
-    // SR_S1_CAR_VIEWS=<dir> (diagnostics): each car model alone from 8 sides, on the CPU, all parts (top two rows)
-    // and without the part named "fai" (bottom two), as car_<model>.ppm
-    if let Some(dir) = std::env::var_os("SR_S1_CAR_VIEWS") {
-        use crate::native::scene::{Camera, Projection};
-        let mut alone = scene.clone();
-        alone.statics.clear();
-        let models: std::collections::BTreeSet<u32> = part_info.iter().map(|p| p.0).collect();
-        for &mi in &models {
-            let (tw, th) = (320usize, 200usize);
-            let mut sheet = vec![0u8; tw * 4 * th * 4];
-            // rows: all parts; without "fai"; without the tyres' inner parts; without "faut" and "raut"
-            for variant in 0..4usize {
-                let keep = |name: &str| match variant {
-                    1 => name != "fai",
-                    2 => !(name.len() == 3 && name.ends_with('i') && name != "fai"),
-                    3 => name != "faut" && name != "raut",
-                    _ => true,
-                };
-                for v in 0..4 {
-                    let r = rotation([-15.0, v as f64 * 512.0 + 128.0, 0.0]);
-                    let target = [0.0, 200.0, 0.0];
-                    let pos = [0, 1, 2].map(|i| target[i] + 1400.0 * r[i][2]);
-                    let mut rot = [0f32; 9];
-                    for k in 0..3 {
-                        for i in 0..3 {
-                            rot[k * 3 + i] = -r[i][k] as f32;
-                        }
-                    }
-                    let cam = Camera { pos, rot, proj: Projection { center: [320.0, 200.0], scale: [500.0, 600.0], near: 10.0, far: 1e6 } };
-                    // the painter's meshes in the game's order (as world_draw sends them)
-                    let mut painted: Vec<(f64, Instance)> = part_info
-                        .iter()
-                        .filter(|p| p.0 == mi && keep(&p.2))
-                        .flat_map(|p| {
-                            let Some(part) = b.part_orders.get(p.0 as usize).and_then(|o| o.get(p.1 as usize)).and_then(|o| o.as_ref()) else {
-                                return Vec::new();
-                            };
-                            let (centre, name) = (part.centre, part.name);
-                            let r = p.3.r;
-                            let d = [0, 1, 2].map(|c| pos[c] - p.3.t[c]);
-                            let local = [0, 1, 2].map(|j| (0..3).map(|i| r[i][j] * d[i]).sum::<f64>() + centre[j]);
-                            let wc = p.3.apply(centre);
-                            let dist = part_sort_key((0..3).map(|c| (wc[c] - pos[c]).powi(2)).sum::<f64>().sqrt(), name, true);
-                            let mut basis = [0f32; 9];
-                            for i in 0..3 {
-                                for j in 0..3 {
-                                    basis[i * 3 + j] = r[i][j] as f32;
-                                }
-                            }
-                            part.visible(local).map(|mesh| (dist, Instance::new(mesh, Transform { basis, origin: p.3.t }))).collect::<Vec<_>>()
-                        })
-                        .collect();
-                    painted.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    let dynamics: Vec<Instance> = painted.into_iter().map(|p| p.1).collect();
-                    let mut buf = vec![0u8; 640 * 400];
-                    cpu_render(&alone, &dynamics, &cam, &mut buf, 640, 400);
-                    let (cx, cy) = (v, variant);
-                    for y in 0..th {
-                        for x in 0..tw {
-                            sheet[(cy * th + y) * tw * 4 + cx * tw + x] = buf[(2 * y) * 640 + 2 * x];
-                        }
-                    }
-                }
-            }
-            let mut out = format!("P6\n{} {}\n255\n", tw * 4, th * 4).into_bytes();
-            for &i in &sheet {
-                let c = if i == 0 { 0x40_40_60 } else { pal[i as usize] };
-                out.extend([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
-            }
-            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("car_{n_models}_{mi}.ppm")), out);
-        }
-    }
     b.scene = scene;
     WINDING.with(|w| crate::info!("s1 scene: winding against the record normal: {:?} (along, against, flat; level ones facing up, down)", *w.borrow()));
     let sc = &b.scene;
@@ -1078,76 +829,6 @@ pub fn build(m: &Machine) -> Option<Build> {
         started.elapsed().as_millis()
     );
     Some(b)
-}
-
-/// Model -> world of a world object: angles at +14h, +18h, +1Ch, position at +8, +0Ch, +10h.
-/// Diagnostics (SR_S1_SHADE_SCAN): memory searched for the minimap box's shade table (175 -> 42, 184 -> 182 seen).
-fn shade_scan(m: &mut Machine) {
-    let pal = crate::vga::palette();
-    let lum = |i: u8| {
-        let c = pal[i as usize];
-        c[0] as f64 * 0.3 + c[1] as f64 * 0.59 + c[2] as f64 * 0.11
-    };
-    let base = m.img.link(0x1_0000).wrapping_sub(0x1_0000);
-    // the 64K blend table (STARTH 8bd29: [1214D8h], entry ah * 256 + al): a colour c with (175, c) -> 42 and
-    // (184, c) -> 182, either way round
-    let bt = rd(m.img.link(0x1214d8));
-    crate::info!("s1 shade: blend table at {bt:#x}, readable {}", mem::readable(bt, 0x1_0000));
-    if mem::readable(bt, 0x1_0000) {
-        let t = unsafe { mem::slice(bt, 0x1_0000) };
-        for c in 0..256usize {
-            for (name, high) in [("pixel high", true), ("pixel low", false)] {
-                let f = |p: usize, c: usize| if high { p * 256 + c } else { c * 256 + p };
-                if t[f(175, c)] == 42 && t[f(184, c)] == 182 {
-                    let row: Vec<u8> = (0..256).map(|p| t[f(p, c)]).collect();
-                    crate::info!("s1 shade: blend with {c} ({name}, colour {:?}): {row:?}", pal[c]);
-                }
-            }
-        }
-    }
-    let mut addr: u32 = 0x0040_0000;
-    let mut hits = 0;
-    while addr < 0x7ff0_0000 && hits < 40 {
-        let Some((start, end)) = mem::readable_region(addr) else {
-            addr = addr.saturating_add(0x1_0000);
-            continue;
-        };
-        let (start, end) = (start.max(addr), end);
-        if end <= start {
-            addr = addr.saturating_add(0x1_0000);
-            continue;
-        }
-        let bytes = unsafe { mem::slice(start, end - start) };
-        for p in 0..bytes.len().saturating_sub(256) {
-            if bytes[p + 175] == 42 {
-                let t = &bytes[p..p + 256];
-                let (mut darker, mut ratio, mut n) = (0, 0.0, 0);
-                for i in 0..256 {
-                    let (a, b) = (lum(i as u8), lum(t[i]));
-                    if b <= a {
-                        darker += 1;
-                    }
-                    if a > 8.0 {
-                        ratio += b / a;
-                        n += 1;
-                    }
-                }
-                let at = start + p as u32;
-                let mean = ratio / n.max(1) as f64;
-                if darker < 235 || !(0.6..0.9).contains(&mean) {
-                    continue;
-                }
-                crate::info!(
-                    "s1 shade: candidate at {at:#x} (link {:#x}): {darker} of 256 darker, mean ratio {mean:.2}; table {:?}",
-                    at.wrapping_sub(base),
-                    t
-                );
-                hits += 1;
-            }
-        }
-        addr = end;
-    }
-    crate::info!("s1 shade: scan done, {hits} candidates");
 }
 
 /// The reflection's scroll of a moving object (STARTH `c2297`..`c2473`): its movement since the last frame
@@ -1213,10 +894,7 @@ fn part_transform(o: u32, k: u32) -> Transform {
     Transform { basis, origin: a.t }
 }
 
-fn full_world<T: Into<f64>>(a: &Affine, v: [T; 3]) -> [f64; 3] {
-    a.apply(v.map(Into::into))
-}
-
+/// Model -> world of a world object: angles at +14h, +18h, +1Ch, position at +8, +0Ch, +10h.
 pub fn object_affine(o: u32) -> Affine {
     let g = |k: u32| rd(o + k) as i32 as f64;
     Affine::new(rotation([g(0x14), g(0x18), g(0x1c)]), [g(8), g(0x0c), g(0x10)])
@@ -1233,234 +911,10 @@ fn object_transform(o: u32) -> Transform {
     Transform { basis, origin: a.t }
 }
 
-fn transpose(r: crate::native::transforms::Mat3) -> crate::native::transforms::Mat3 {
-    [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]]
-}
-
-/// World -> view of the camera structure at `cam` as the engine draws it: the view matrix (camera +48h) is built
-/// from `7FFh - angle` (STARTH `82c9d`, `8b66a`), i.e. the rotation of the angles plus one unit each, transposed;
-/// the position at +0Ch.
-pub fn camera_view(cam: u32) -> Affine {
-    let g = |k: u32| rd(cam + 4 * k) as i32 as f64;
-    Affine::new(rotation([g(0) + 1.0, g(1) + 1.0, g(2) + 1.0]), [g(3), g(4), g(5)]).inverse()
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The check
-
-#[derive(Default)]
-struct Check {
-    build: Option<Build>,
-    parts: u32,
-    vertices: u64,
-    max_err: f64,
-    sum_err: f64,
-    bad: u32,
-    skipped: u32,
-    reported: bool,
-    /// Screen check: vertices compared, sums of (game - ours) and (game - paper) in x and y, largest |dy|.
-    scr: (u64, [f64; 4], f64),
-    scr_logged: u32,
-}
-
-thread_local! { static CHECK: std::cell::RefCell<Check> = std::cell::RefCell::new(Check::default()); }
-
-fn after_transform(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
-    let Some(a) = addrs() else { return HookResult::Resume(tramp) };
-    CHECK.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.build.is_none() {
-            match build(m) {
-                Some(b) => {
-                    crate::info!("s1 scene: {}", b.summary);
-                    c.build = Some(b);
-                }
-                None => return,
-            }
-        }
-        let blk = m.img.link(a.block);
-        let mut obj = rd(blk + 0xd8);
-        if std::env::var_os("SR_S1_SCENE_CHECK_FLAGGED").is_some() {
-            if obj & 0x4000_0000 == 0 {
-                c.skipped += 1;
-                return;
-            }
-            obj &= !0x4000_0000;
-        }
-        let md = rd(blk);
-        let pd = rd(blk + 0x10);
-        if obj & 0x4000_0000 != 0 || !mem::readable(obj, 0x40) || !mem::readable(pd, 0x70) || rd(md + 0x10) as i32 >= 0 {
-            c.skipped += 1;
-            return;
-        }
-        let cam = rd(m.img.link(a.camera));
-        if !mem::readable(cam, 0x18) {
-            return;
-        }
-        if std::env::var_os("SR_S1_SCENE_CHECK_PITCH").is_some() && !(1900..=2020).contains(&(rd(cam) as i32)) {
-            return;
-        }
-        let view = camera_view(cam);
-        let place = {
-            let pl = md + rd(pd + 0x0c);
-            if rd(pd + 0x0c) != 0 && mem::readable(pl, 0x1c) {
-                let q = |o: u32| rd(pl + o) as i32 as f64;
-                Affine::new(rotation([q(4), q(8), q(12)]), [q(0x10), q(0x14), q(0x18)])
-            } else {
-                Affine::IDENTITY
-            }
-        };
-        let full = view.after(&object_affine(obj)).after(&place);
-        let vl = md + rd(pd + 0x1c);
-        let vp = m.img.link(a.view_pos);
-        // the screen as the game projected it (STARTH 83684: es:[6 i], y low word, x high word), as the
-        // formula on paper gives it from its view positions and live table, and as our camera does
-        let scr = if a.cy == 0x8a7dc {
-            let sel = unsafe { mem::rd16(m.img.link(0x12149c)) };
-            let base = crate::sel::SELBASE[(sel >> 3) as usize].load(std::sync::atomic::Ordering::Relaxed);
-            let table = rd(m.img.link(0x83664));
-            (base != crate::sel::NO_SELECTOR).then_some((base, table))
-        } else {
-            None
-        };
-        let world = object_affine(obj).after(&place);
-        let fs_cam: [i32; 6] = std::array::from_fn(|k| rd(cam + 4 * k as u32) as i32);
-        let cy_now = rd(m.img.link(a.cy)) as i32 as f64;
-        let ours = {
-            let c = fs_cam.map(|v| v as f64);
-            let r = rotation([c[0] + 1.0, c[1] + 1.0, c[2] + 1.0]);
-            let pos = [0, 1, 2].map(|i| c[3 + i] + EYE * r[i][2]);
-            (r, pos)
-        };
-        let mut worst = (0.0f64, [0.0; 3], [0i32; 3], 0u32);
-        for i in 0..4096u32 {
-            let v = vl + 6 * i;
-            if !mem::readable(v, 6) || rd16s(v) == 0x7fff {
-                break;
-            }
-            let p = full.apply([rd16s(v), rd16s(v + 2), rd16s(v + 4)].map(|x| x as f64));
-            let e = [rd(vp + 12 * i) as i32, rd(vp + 12 * i + 4) as i32, rd(vp + 12 * i + 8) as i32];
-            if let Some((base, table)) = scr {
-                let g = rd(base + 6 * i);
-                if g != 0x1000_1000 && (-65536..-200).contains(&e[2]) {
-                    let (gx, gy) = ((g >> 16) as i16 as f64, g as u16 as i16 as f64);
-                    let t = rd(table.wrapping_add((4 * e[2]) as u32)) as i32 as f64;
-                    let (px, py) = (319.0 + e[0] as f64 * t / 32768.0, cy_now + e[1] as f64 * t / 32768.0);
-                    let w = full_world(&world, [rd16s(v), rd16s(v + 2), rd16s(v + 4)]);
-                    let (r, pos) = &ours;
-                    let d = [0, 1, 2].map(|k| w[k] - pos[k]);
-                    let q = [0, 1, 2].map(|k| -(r[0][k] * d[0] + r[1][k] * d[1] + r[2][k] * d[2]));
-                    let (ox, oy) = (319.0 + 256.0 * q[0] / q[2], cy_now + 256.0 * q[1] / q[2]);
-                    c.scr.0 += 1;
-                    for (k, dv) in [gx - ox, gy - oy, gx - px, gy - py].into_iter().enumerate() {
-                        c.scr.1[k] += dv;
-                    }
-                    c.scr.2 = c.scr.2.max((gy - oy).abs());
-                    if c.scr_logged < 12 && c.parts % 97 == 0 && (1900..=2020).contains(&fs_cam[0]) {
-                        c.scr_logged += 1;
-                        crate::info!(
-                            "s1 scene: screen: view {e:?} table {t} cy {cy_now}: game ({gx}, {gy}) paper ({px:.1}, {py:.1}) ours ({ox:.1}, {oy:.1}) view ours {q:.1?}"
-                        );
-                    }
-                }
-            }
-            let err = (0..3).map(|k| (p[k] - e[k] as f64).abs()).fold(0.0, f64::max);
-            c.vertices += 1;
-            c.sum_err += err;
-            if err > worst.0 {
-                worst = (err, p, e, i);
-            }
-        }
-        c.parts += 1;
-        c.max_err = c.max_err.max(worst.0);
-        if worst.0 > 8.0 {
-            c.bad += 1;
-            if c.bad <= 2 {
-                crate::info!("s1 scene: check: camera {cam:#x}: {}", (0..30).map(|k| format!("{:x}", rd(cam + 4 * k))).collect::<Vec<_>>().join(" "));
-                let pr = blk + 0x0c;
-                let rec = rd(pr);
-                if mem::readable(rec, 0x150) {
-                    crate::info!("s1 scene: check: part record {rec:#x} +118h: {}", (0..12).map(|k| format!("{}", rd(rec + 0x118 + 4 * k) as i32)).collect::<Vec<_>>().join(" "));
-                }
-            }
-            if c.bad <= 5 {
-                // which object rotation fits: angles as they are, negated, transposed, plus one
-                let g = |k: u32| rd(obj + k) as i32 as f64;
-                let ang = [g(0x14), g(0x18), g(0x1c)];
-                let pos = [g(8), g(0x0c), g(0x10)];
-                let variants: [(&str, Affine); 6] = [
-                    ("R(a)", Affine::new(rotation(ang), pos)),
-                    ("R(-a)", Affine::new(rotation(ang.map(|x| -x)), pos)),
-                    ("R(a)^T", Affine::new(transpose(rotation(ang)), pos)),
-                    ("R(a+1)", Affine::new(rotation(ang.map(|x| x + 1.0)), pos)),
-                    ("R(-a-1)", Affine::new(rotation(ang.map(|x| -x - 1.0)), pos)),
-                    ("R(a+1)^T", Affine::new(transpose(rotation(ang.map(|x| x + 1.0))), pos)),
-                ];
-                let errs: Vec<String> = variants
-                    .iter()
-                    .map(|(name, oa)| {
-                        let f = view.after(oa).after(&place);
-                        let mut e = 0.0f64;
-                        for i in 0..64u32 {
-                            let v = vl + 6 * i;
-                            if !mem::readable(v, 6) || rd16s(v) == 0x7fff {
-                                break;
-                            }
-                            let p = f.apply([rd16s(v), rd16s(v + 2), rd16s(v + 4)].map(|x| x as f64));
-                            for k in 0..3 {
-                                e = e.max((p[k] - rd(vp + 12 * i + 4 * k as u32) as i32 as f64).abs());
-                            }
-                        }
-                        format!("{name} {e:.1}")
-                    })
-                    .collect();
-                crate::info!("s1 scene: check: rotation variants: {}", errs.join(", "));
-            }
-            if c.bad <= 5 {
-                crate::info!(
-                    "s1 scene: check: object {obj:#x} model {:#x} (+10h {:x}, part +0Ch {:x}, part count {}) vertex {}: scene {:.1?} engine {:?} (object {:x?})",
-                    rd(obj),
-                    rd(md + 0x10),
-                    rd(pd + 0x0c),
-                    rd(md + 0x14),
-                    worst.3,
-                    worst.1,
-                    worst.2,
-                    (0..8).map(|k| rd(obj + 4 * k)).collect::<Vec<_>>()
-                );
-            }
-        }
-        if c.parts % 2000 == 0 || (c.parts == 300 && !c.reported) {
-            c.reported = true;
-            crate::info!(
-                "s1 scene: check: cy during the draw {}, camera {:?}: {} parts, {} vertices, mean error {:.3}, max {:.2}, {} parts over 8 units, {} not world objects",
-                rd(m.img.link(a.cy)) as i32,
-                (0..6).map(|k| rd(cam + 4 * k) as i32).collect::<Vec<_>>(),
-                c.parts,
-                c.vertices,
-                c.sum_err / c.vertices.max(1) as f64,
-                c.max_err,
-                c.bad,
-                c.skipped
-            );
-            let n = c.scr.0.max(1) as f64;
-            crate::info!(
-                "s1 scene: screen check: {} vertices, game - ours mean ({:.2}, {:.2}), game - paper mean ({:.2}, {:.2}), largest |dy| ours {:.1}",
-                c.scr.0, c.scr.1[0] / n, c.scr.1[1] / n, c.scr.1[2] / n, c.scr.1[3] / n, c.scr.2
-            );
-            c.scr = (0, [0.0; 4], 0.0);
-            if std::env::var_os("SR_S1_SCENE_CHECK_WINDOW").is_some() {
-                (c.vertices, c.sum_err, c.max_err) = (0, 0.0, 0.0);
-            }
-        }
-    });
-    HookResult::Resume(tramp)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The native view under the game's picture (stage 4, STARTH)
 
-/// Palette indices the track textures never use (`SR_S1_SURVEY_DUMP` of the attract track), candidates for the
+/// Palette indices the track textures never use (stage 3's dump of the attract track), candidates for the
 /// "3D here" key: the one least seen in the game's own pictures before the native view starts.
 const KEY_CANDIDATES: [u8; 11] = [175, 184, 185, 186, 187, 188, 189, 190, 200, 201, 202];
 
@@ -1619,35 +1073,6 @@ fn palette_hash() -> u64 {
 /// The world draw's start: decide whether this frame's world is native, keep its camera; build the scene of a
 /// new track once its palette has settled (the race starts with a fade).
 fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
-    // SR_S1_SHADOW_LOG (diagnostics): once, the shadow drawer's blend table (`cdca9`: fs:[texel << 8 | pixel],
-    // fs from link 1214a0): each row that is not the identity, its mean brightness against the pixel's
-    if std::env::var_os("SR_S1_SHADOW_LOG").is_some() {
-        static ONCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 5 {
-            let sel = unsafe { mem::rd16(m.img.link(0x1214a0)) };
-            let pal = crate::vga::palette();
-            let lum = |i: u8| pal[i as usize].iter().map(|&v| (v & 63) as f64).sum::<f64>();
-            match m.sel.get(sel) {
-                Some(d) => {
-                    crate::info!("s1 shadow: blend table selector {sel:#x} base {:#x} limit {:#x}; shade tables at {:#x} {:#x}", d.base, d.limit, rd(m.img.link(0x25d1c)), rd(m.img.link(0xccddc)));
-                    for t in 0..256u32 {
-                        let row = d.base + t * 256;
-                        if !mem::readable(row, 256) {
-                            break;
-                        }
-                        let r = unsafe { mem::slice(row, 256) };
-                        let same = (0..256).filter(|&c| r[c] as usize == c).count();
-                        if same == 256 {
-                            continue;
-                        }
-                        let (a, b) = (0..256).filter(|&c| lum(c as u8) > 20.0).fold((0.0, 0.0), |(a, b), c| (a + lum(r[c]), b + lum(c as u8)));
-                        crate::info!("s1 shadow: row {t:#04x} at {row:#x}: {same} unchanged, brightness x{:.3}, first {:?}", if b > 0.0 { a / b } else { 0.0 }, &r[..16]);
-                    }
-                }
-                None => crate::warn!("s1 shadow: no descriptor for selector {sel:#x}"),
-            }
-        }
-    }
     let Some(a) = addrs() else { return HookResult::Resume(tramp) };
     // the renderer setting, read when a race starts (the first world draw after a gap: the menus between races)
     let now = crate::vga::frames_shown();
@@ -1665,12 +1090,6 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     });
     if !on {
         return HookResult::Resume(tramp);
-    }
-    if std::env::var_os("SR_S1_SHADE_SCAN").is_some() {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 300 {
-            shade_scan(m);
-        }
     }
     let key = track_key(m, a);
     let ph = palette_hash();
@@ -1697,9 +1116,6 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                 b.scene.textures.push(t);
                 b.scene.textures.len() as u32 - 1
             });
-            if dots_wanted() {
-                DOTS.with(|d| *d.borrow_mut() = Some(b.scene.clone()));
-            }
             with_native(|n| {
                 n.snapshot = b.objects.iter().map(|&o| (o, [rd(o + 8) as i32, rd(o + 0x0c) as i32, rd(o + 0x10) as i32])).collect();
                 n.built = Some((key, b.scene));
@@ -1711,7 +1127,7 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
         }
     }
     let cam = rd(m.img.link(a.camera));
-    let ready = with_native(|n| n.uploaded == Some(key) || ((native_fake() || dots_wanted()) && n.built.as_ref().is_some_and(|b| b.0 == key)));
+    let ready = with_native(|n| n.uploaded == Some(key));
     let state = (ready && mem::readable(cam, 0x18)).then(|| FrameState {
         dynamics: Vec::new(),
         owners: Vec::new(),
@@ -1748,11 +1164,6 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                 (i, f)
             }
         };
-        if std::env::var_os("SR_S1_ORDER_LOG").is_some() && with_native(|n| n.frames_drawn % 50 == 0) {
-            let cb = rd(m.img.link(0x8a7ac));
-            let blk = |off: u32| (0..12u32).map(|k| rd(cb + off + 4 * k) as i32).collect::<Vec<i32>>();
-            crate::info!("s1 camblock: cam {:?} inv {:?} fwd {:?}", fs.cam, blk(0x18), blk(0x48));
-        }
         let mut painted: Vec<(f64, f64, u32, Instance)> = Vec::new();
         with_native(|n| {
             let mut missing = 0;
@@ -1767,24 +1178,9 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                 if o & 0x4000_0000 != 0 || !mem::readable(o, 0x20) {
                     continue;
                 }
-                if std::env::var_os("SR_S1_ANIM_LOG").is_some() && n.frames_drawn % 10 == 0 && n.part_meshes.get(rd(o) as usize).is_some_and(|p| p.len() > 1) {
-                    let f = |k: u32| f32::from_bits(rd(o + k));
-                    crate::info!("s1 anim: object {o:#x} model {} +20h {:#x} +3Ch {:#x} +30h {} {} {} ({:#x}) clock {:#x}", rd(o), rd(o + 0x20), rd(o + 0x3c), f(0x30), f(0x34), f(0x38), rd(o + 0x30), rd(m.img.link(0x12153c)));
-                }
                 let scroll = moving_scroll(&mut n.scroll, o, &cm);
                 let ph = phase(o);
                 if let Some(parts) = n.part_meshes.get(rd(o) as usize).filter(|p| !p.is_empty()) {
-                    if std::env::var_os("SR_S1_CAR_LOG").is_some() && n.frames_drawn % 200 == 100 {
-                        let md = rd(rd(m.img.link(a.models)) + 4 * rd(o));
-                        for k in 0..parts.len() as u32 {
-                            let r = o + 0x40 + 0x20 * k;
-                            let rec: Vec<i32> = (0..8).map(|j| rd(r + 4 * j) as i32).collect();
-                            let pd = md + rd(md + 0x18 + 4 * k);
-                            let pl = md + rd(pd + 0x0c);
-                            let place: Vec<i32> = if rd(pd + 0x0c) != 0 { (0..7).map(|j| rd(pl + 4 * j) as i32).collect() } else { vec![] };
-                            crate::info!("s1 carpart: object {o:#x} model {} part {k} flags {:#x} hint {:#x} rec {rec:?} place {place:?}", rd(o), rd(pd + 0x18), rd(pd + 0x68));
-                        }
-                    }
                     // painted as the game does (`8b2c0`, `8a848`): each part in the polygon order of the eye's
                     // octant, the parts far to near by their centres, the objects far to near
                     let od = (0..3).map(|c| (rd(o + 8 + 4 * c as u32) as i32 as f64 - eye[c]).powi(2)).sum::<f64>().sqrt();
@@ -1808,11 +1204,6 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                                 let local = [0, 1, 2].map(|j| (0..3).map(|i| r[i * 3 + j] as f64 * w[i]).sum::<f64>() + centre[j]);
                                 let wc = [0, 1, 2].map(|i| t.origin[i] + (0..3).map(|j| r[i * 3 + j] as f64 * centre[j]).sum::<f64>());
                                 let pd = part_sort_key((0..3).map(|c| (wc[c] - eye[c]).powi(2)).sum::<f64>().sqrt(), name, own);
-                                if std::env::var_os("SR_S1_ORDER_LOG").is_some() && n.frames_drawn % 50 == 0 {
-                                    let md = rd(rd(m.img.link(a.models)) + 4 * rd(o));
-                                    let pdp = md + rd(md + 0x18 + 4 * k as u32);
-                                    crate::info!("s1 myorder: f {} o {o:#x} pd {pdp:#x} idx {} local {:?} origin {:?} basis {:?} centre {:?} cam {:?}", n.frames_drawn, order_index(local), local.map(|v| (v * 1.2).round() as i64), t.origin, t.basis, centre, cam_pos);
-                                }
                                 for mesh in part.visible(local) {
                                     painted.push((od, pd, o, Instance { phase: ph, scroll, ..Instance::new(mesh, t) }));
                                 }
@@ -1853,13 +1244,10 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
         fs.painted = fs.dynamics.len();
         fs.owners.extend(painted.iter().map(|p| p.2));
         fs.dynamics.extend(painted.into_iter().map(|p| p.3));
-        // (the dots' CPU pictures compare them with the game's own)
-        if !dots_wanted() && std::env::var_os("SR_S1_ORDER_LOG").is_none() {
-            f.eax = u32::MAX;
-        }
+        f.eax = u32::MAX;
     }
     let drawn = with_native(|n| {
-        n.drawing = state.is_some() && !dots_wanted();
+        n.drawing = state.is_some();
         if state.is_some() {
             n.frame = state.clone();
             n.frames_drawn += 1;
@@ -1883,21 +1271,6 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     }
     if let Some(fs) = state.as_ref().filter(|_| drawn % 30 == 0) {
         crate::debug!("s1 native: drawn {drawn}: cy {} view_h {} pitch {} ground {} cam {:?}", fs.cy, fs.view_h, fs.pitch, fs.ground, fs.cam);
-    }
-    // SR_S1_NATIVE_RAW=<frame>,<dir> (diagnostics): the picture's indices (the frame before) and the palette
-    if state.is_some() {
-        if let Ok(v) = std::env::var("SR_S1_NATIVE_RAW") {
-            if let Some((f, dir)) = v.split_once(',') {
-                if f.parse::<u64>().ok() == Some(drawn) {
-                    if let Some((w, h, px)) = crate::vga::picture() {
-                        let pal: Vec<u8> = crate::vga::palette().iter().flatten().copied().collect();
-                        let _ = std::fs::write(format!("{dir}\\raw_{w}x{h}.bin"), &px);
-                        let _ = std::fs::write(format!("{dir}\\raw_palette.bin"), &pal);
-                        crate::info!("s1 native: raw picture at native frame {drawn} written");
-                    }
-                }
-            }
-        }
     }
     HookResult::Resume(tramp)
 }
@@ -2007,7 +1380,7 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
         }
     }
     if let Some((key, scene)) = &n.built {
-        if n.uploaded != Some(*key) && !n.failed && !native_fake() {
+        if n.uploaded != Some(*key) && !n.failed {
             match b.native_scene(scene) {
                 Ok(()) => {
                     n.uploaded = Some(*key);
@@ -2024,9 +1397,6 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
             }
         }
     }
-    if native_fake() && n.key.is_none() && n.built.is_some() {
-        n.key = Some(KEY_CANDIDATES[0]);
-    }
     // the camera of the frame this picture shows: by the tag in its first pixel (then hidden), else the last
     let latest = n.frame.take();
     if size != (a.width, a.height) || n.history.is_empty() {
@@ -2041,29 +1411,6 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     // (or a fade of it: the race starts fading in and "Play again?" ends fading out, the DAC changing after the
     // world draw; without this the shade colours showed as they are, the minimap's box peach, the screen purple)
     let race_pal = palette_hash() == n.race_dac || n.race_src.is_some_and(|sp| faded_from(&dac, &sp));
-    // SR_S1_PIC_LOG (diagnostics): per picture the key, the shades, the palette check and the commonest indices
-    if std::env::var_os("SR_S1_PIC_LOG").is_some() {
-        let mut hist = [0u32; 256];
-        for &i in pixels.iter() {
-            hist[i as usize] += 1;
-        }
-        let mut top: Vec<(u32, u8)> = (0..=255u8).map(|i| (hist[i as usize], i)).filter(|h| h.0 > 0).collect();
-        top.sort_by(|a, b| b.cmp(a));
-        top.truncate(8);
-        let mini: Vec<u8> = (0..8).map(|k| pixels.get(((260 + k * 15) * a.width + 40) as usize).copied().unwrap_or(0)).collect();
-        // the first pictures of the "Play again?" screen (mostly the third shade) as raw indices
-        static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if n.shades[2].0 != 0 && hist[n.shades[2].0 as usize] > 150_000 && DUMPED.load(std::sync::atomic::Ordering::Relaxed) < 12 {
-            let k = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("logs"))).unwrap_or_else(|| "logs".into());
-            let mut out = format!("P5\n{} {}\n255\n", a.width, a.height).into_bytes();
-            out.extend_from_slice(&pixels[..(a.width * a.height) as usize]);
-            let _ = std::fs::write(dir.join(format!("pic_{k:02}.pgm")), out);
-            let dac = crate::vga::palette();
-            let _ = std::fs::write(dir.join(format!("pic_{k:02}.pal")), dac.iter().flatten().copied().collect::<Vec<u8>>());
-        }
-        crate::info!("s1 pic: key {:?} shades {:?} race_pal {race_pal} built {} top {:?} minimap col {:?}", n.key, n.shades, n.built.is_some(), top.iter().map(|t| (t.1, t.0)).collect::<Vec<_>>(), mini);
-    }
     if let Some(k) = n.key {
         let shades = n.shades.map(|s| s.0);
         if !pixels[1..].iter().any(|&i| i == k || (race_pal && i != 0 && shades.contains(&i))) {
@@ -2082,10 +1429,6 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
         }
     });
     let tag = pixels[0];
-    if std::env::var_os("SR_S1_PIC_LOG").is_some() {
-        let hit = n.history.iter().rev().position(|h| h.0 == tag);
-        crate::info!("s1 pic cam: tag {tag} hit {hit:?} hist {:?} latest {:?}", n.history.iter().map(|h| (h.0, h.1.cam)).collect::<Vec<_>>(), latest.as_ref().map(|f| f.cam));
-    }
     let fs = match n.history.iter().rev().find(|h| h.0 == tag) {
         Some(h) => h.1.clone(),
         None => {
@@ -2096,21 +1439,7 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     // 60 fps: the world one game step late, between the frame before this picture's and its own, at the time
     // the picture is expected on screen
     let fs = if crate::interp::enabled() {
-        let ib = in_between(&n.history, tag, crate::vga::show_at(), &mut n.lag);
-        // (SR_S1_BLEND_LOG, test: how far between the steps the frames are drawn, every 600 frames)
-        if std::env::var_os("SR_S1_BLEND_LOG").is_some() {
-            static HIST: std::sync::Mutex<([u32; 6], u32)> = std::sync::Mutex::new(([0; 6], 0));
-            let mut h = HIST.lock().unwrap();
-            match &ib {
-                Some((_, t)) => h.0[((t * 5.0) as usize).min(5)] += 1,
-                None => h.1 += 1,
-            }
-            if h.0.iter().sum::<u32>() + h.1 >= 600 {
-                crate::info!("s1 blend: t in fifths {:?} (1.0: {}), not blended {}", &h.0[..5], h.0[5], h.1);
-                *h = ([0; 6], 0);
-            }
-        }
-        ib.map(|v| v.0).unwrap_or(fs)
+        in_between(&n.history, tag, crate::vga::show_at(), &mut n.lag).unwrap_or(fs)
     } else {
         fs
     };
@@ -2119,34 +1448,9 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     }
     let fd = frame_data(a, &fs, n.sky_texture, &src.unwrap_or(dac));
     n.frames += 1;
-    if !native_fake() {
-        if let Err(e) = b.native_frame(&fd).and_then(|_| b.native_view(&fd, 0).map(|_| ())) {
-            crate::warn!("s1 native: {e}");
-            return None;
-        }
-    }
-    // diagnostics (SR_S1_CPU_PICTURES): now and then the same view drawn on the CPU from the uploaded scene
-    // (logs\cpu_<frame>.ppm)
-    let every = if native_fake() { 20 } else { 300 };
-    if n.frames % every == every / 2 && n.frames <= every * 30 && std::env::var_os("SR_S1_CPU_PICTURES").is_some() {
-        if let Some((_, scene)) = &n.built {
-            let (w, h) = (a.width as usize, a.height as usize);
-            let mut buf = vec![0u8; w * h];
-            cpu_render(scene, &fd.dynamics, &fd.views[0].camera, &mut buf, w, h);
-            let dac = crate::vga::palette();
-            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-            for &i in &buf {
-                out.extend(dac[i as usize].map(|v| ((v as u32 & 63) << 2 | (v as u32 & 63) >> 4) as u8));
-            }
-            let dir = match std::env::var("SR_S1_CPU_PICTURES") {
-                Ok(d) if d != "1" => std::path::PathBuf::from(d),
-                _ => std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("logs"))).unwrap_or_else(|| "logs".into()),
-            };
-            let path = dir.join(format!("cpu_{}.ppm", n.frames));
-            let _ = std::fs::write(&path, &out);
-            let path = path.display();
-            crate::info!("s1 native: CPU picture of frame {} (camera {:?}) written to {path}", n.frames, fs.cam);
-        }
+    if let Err(e) = b.native_frame(&fd).and_then(|_| b.native_view(&fd, 0).map(|_| ())) {
+        crate::warn!("s1 native: {e}");
+        return None;
     }
     if n.frames == 1 || n.frames % 600 == 0 {
         crate::debug!("s1 native: frame {}: camera {:?}, tag {tag} (behind by {:?}), {} pictures without a tag", n.frames, fs.cam, n.history.iter().rev().position(|h| h.0 == tag), n.tag_misses);
@@ -2165,7 +1469,7 @@ fn in_between(
     tag: u8,
     at: std::time::Instant,
     lag: &mut f64,
-) -> Option<(FrameState, f64)> {
+) -> Option<FrameState> {
     let last = history.iter().rposition(|h| h.0 == tag)?;
     // the frames on screen trail the steps by a steady time: the most they have had to (the latest frame before
     // the next step's picture), forgotten at about 20 ms a second
@@ -2209,7 +1513,7 @@ fn in_between(
             inst.transform = lerp_transform(p, &inst.transform, t);
         }
     }
-    Some((f, t))
+    Some(f)
 }
 
 /// Between two placements: the origin straight, the basis as a rotation (quaternions, the short way) when both
@@ -2279,8 +1583,6 @@ fn mat_of(q: [f64; 4]) -> [f32; 9] {
     .map(|v| v as f32)
 }
 
-/// The view of a frame: the engine's camera (angles plus one unit, see `camera_view`), the eye `EYE` behind it,
-/// STARTH's projection; the sky as `83ca8` draws it.
 /// The eye of the engine's camera angles and position (as `frame_data`'s).
 fn eye_of(cam: [i32; 6]) -> [f64; 3] {
     let c = cam.map(|v| v as f64);
@@ -2288,6 +1590,9 @@ fn eye_of(cam: [i32; 6]) -> [f64; 3] {
     [0, 1, 2].map(|i| c[3 + i] + EYE * r[i][2])
 }
 
+/// The view of a frame: the engine's camera (its view matrix, camera +48h, is built from `7FFh - angle`, STARTH
+/// `82c9d`, `8b66a`: the rotation of the angles plus one unit each, transposed), the eye `EYE` behind it, STARTH's
+/// projection; the sky as `83ca8` draws it.
 fn frame_data(a: &Addrs, fs: &FrameState, sky_tex: Option<u32>, dac: &[[u8; 3]; 256]) -> crate::native::scene::FrameData {
     use crate::native::scene::{Camera, FrameData, Projection, Sky, View};
     let c = fs.cam_f.unwrap_or(fs.cam.map(|v| v as f64));
@@ -2339,247 +1644,21 @@ fn frame_data(a: &Addrs, fs: &FrameState, sky_tex: Option<u32>, dac: &[[u8; 3]; 
     FrameData { views: vec![view], dynamics: fs.dynamics.clone(), dynamic_order, clock: fs.clock, ..Default::default() }
 }
 
-/// Diagnostics (SR_S1_ORDER_LOG): the polygon order the game picks for a part (`8a848`; eax, ebx, ecx = the eye
-/// in the part's space, [84464h] = the part), every 50th frame, beside world_draw's own pick.
-fn order_probe(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
-    let fr = with_native(|n| n.frames_drawn);
-    if fr % 50 == 0 {
-        let e = [f.eax as i32 as f64, f.ebx as i32 as f64, f.ecx as i32 as f64];
-        crate::info!("s1 gameorder: f {fr} pd {:#x} idx {} eye {:?}", rd(m.img.link(0x84464)), order_index(e), e.map(|v| v as i64));
-    }
-    HookResult::Resume(tramp)
-}
-
 /// The rasteriser's dispatch loop (`843b0`, STARTH; ebx = the polygon's material word): under the native view
-/// polygons of the types in `SR_S1_NATIVE_SKIP` (hex, comma separated; default E0h, the shadows) are skipped.
-/// `SR_S1_NATIVE_TYPES` (diagnostics): the material words and types drawn, logged every 3000 polygons.
+/// the polygons of type E0h (the shadows, drawn natively) are skipped.
 fn poly_types(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
-    thread_local! { static SEEN: std::cell::RefCell<(u32, BTreeMap<(u32, u32), u32>)> = std::cell::RefCell::new((0, BTreeMap::new())); }
     let Some(a) = addrs() else { return HookResult::Resume(tramp) };
     let mt = rd(m.img.link(a.models + 4));
     let w = f.ebx & !0xf;
     let ty = if mem::readable(mt + w, 16) { rd(mt + w) } else { u32::MAX };
-    static SKIP: OnceLock<Vec<u32>> = OnceLock::new();
-    let skip = SKIP.get_or_init(|| {
-        std::env::var("SR_S1_NATIVE_SKIP").unwrap_or_else(|_| "e0".into()).split(',').filter_map(|t| u32::from_str_radix(t.trim(), 16).ok()).collect()
-    });
-    if skip.contains(&ty) && with_native(|n| n.drawing) {
+    if ty == 0xe0 && with_native(|n| n.drawing) {
         // the loop's next polygon (`843cd`), this one's pointer consumed
         f.esi += 4;
         return HookResult::Resume(m.img.link(0x843cd));
     }
-    if std::env::var_os("SR_S1_NATIVE_TYPES").is_none() {
-        return HookResult::Resume(tramp);
-    }
-    SEEN.with(|s| {
-        let mut s = s.borrow_mut();
-        s.0 += 1;
-        *s.1.entry((ty, f.ebx & 0xffff)).or_default() += 1;
-        if s.0 % 3000 == 0 {
-            let v: Vec<String> = s.1.iter().map(|((t, w), n)| format!("{t:x}/{w:x}:{n}")).collect();
-            crate::info!("s1 native: types drawn (type/word:count): {}", v.join(" "));
-            s.1.clear();
-        }
-    });
     HookResult::Resume(tramp)
 }
 
-thread_local! { static DOTS: std::cell::RefCell<Option<SceneData>> = const { std::cell::RefCell::new(None) }; }
-
-/// After the world draw (`1fffc`, STARTH): every 7th vertex of the statics within 20 000 units, projected as the
-/// native view would, as a white dot in the back buffer.
-/// Diagnostics (`SR_S1_CPU_RENDER`): the scene drawn on the CPU with the native view's camera and projection into
-/// the back buffer (palette indices, depth-tested, perspective-correct texels), replacing the game's world.
-fn cpu_render(sc: &SceneData, dynamics: &[Instance], cam: &crate::native::scene::Camera, buf: &mut [u8], w: usize, h: usize) {
-    use crate::native::scene::Transparency;
-    buf[..w * h].fill(0);
-    let mut zb = vec![f32::INFINITY; w * h];
-    let r = &cam.rot;
-    for inst in sc.statics.iter().chain(dynamics) {
-        let Some(mesh) = sc.meshes.get(inst.mesh as usize) else { continue };
-        for range in &mesh.ranges {
-            let Some(mat) = sc.materials.get(range.material as usize) else { continue };
-            let Some(tex) = mat.texture.and_then(|t| sc.textures.get(t as usize)) else { continue };
-            let keyed = matches!(mat.transparency, Transparency::ChromaKey { .. });
-            let push = if let crate::native::scene::Layer::Under { push } = mat.layer { push } else { 0.0 };
-            // decals (the painted cars): tested as if `pull` nearer, depth not written (painter's order)
-            let (pull, decal) = if let crate::native::scene::Layer::Decal { pull, .. } = mat.layer { (pull, true) } else { (0.0, false) };
-            let idx = &mesh.indices[range.indices.start as usize..range.indices.end as usize];
-            for t in idx.chunks_exact(3) {
-                let vs = [t[0], t[1], t[2]].map(|i| {
-                    let v = &mesh.vertices[i as usize];
-                    let p = inst.transform.apply(v.pos);
-                    let d = [0, 1, 2].map(|k| p[k] - cam.pos[k]);
-                    let e = [0, 1, 2].map(|k| r[k * 3] as f64 * d[0] + r[k * 3 + 1] as f64 * d[1] + r[k * 3 + 2] as f64 * d[2]);
-                    (e, v.uv)
-                });
-                if vs.iter().any(|(e, _)| e[2] < cam.proj.near as f64 || e[2] > cam.proj.far as f64) {
-                    continue;
-                }
-                let sp = vs.map(|(e, uv)| {
-                    let iz = 1.0 / e[2];
-                    (cam.proj.center[0] as f64 + cam.proj.scale[0] as f64 * e[0] * iz, cam.proj.center[1] as f64 + cam.proj.scale[1] as f64 * e[1] * iz, iz, uv[0] as f64 * iz, uv[1] as f64 * iz)
-                });
-                let area = (sp[1].0 - sp[0].0) * (sp[2].1 - sp[0].1) - (sp[2].0 - sp[0].0) * (sp[1].1 - sp[0].1);
-                if area.abs() < 1e-9 {
-                    continue;
-                }
-                // back faces (screen y down: area > 0 = clockwise)
-                if (mat.cull == Cull::CounterClockwise && area < 0.0) || (mat.cull == Cull::Clockwise && area > 0.0) {
-                    continue;
-                }
-                let x0 = sp.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor().max(0.0) as usize;
-                let x1 = sp.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil().min(w as f64 - 1.0);
-                let y0 = sp.iter().map(|p| p.1).fold(f64::MAX, f64::min).floor().max(0.0) as usize;
-                let y1 = sp.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil().min(h as f64 - 1.0);
-                if x1 < 0.0 || y1 < 0.0 {
-                    continue;
-                }
-                for y in y0..=y1 as usize {
-                    for x in x0..=x1 as usize {
-                        let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-                        let b0 = ((sp[1].0 - px) * (sp[2].1 - py) - (sp[2].0 - px) * (sp[1].1 - py)) / area;
-                        let b1 = ((sp[2].0 - px) * (sp[0].1 - py) - (sp[0].0 - px) * (sp[2].1 - py)) / area;
-                        let b2 = 1.0 - b0 - b1;
-                        if b0 < 0.0 || b1 < 0.0 || b2 < 0.0 {
-                            continue;
-                        }
-                        let iz = b0 * sp[0].2 + b1 * sp[1].2 + b2 * sp[2].2;
-                        let z = (1.0 / iz) as f32 + push;
-                        if z - pull >= zb[y * w + x] {
-                            continue;
-                        }
-                        let u = (b0 * sp[0].3 + b1 * sp[1].3 + b2 * sp[2].3) / iz;
-                        let v = (b0 * sp[0].4 + b1 * sp[1].4 + b2 * sp[2].4) / iz;
-                        let tu = ((u * tex.width as f64).floor() as i64).rem_euclid(tex.width as i64) as usize;
-                        let tv = ((v * tex.height as f64).floor() as i64).rem_euclid(tex.height as i64) as usize;
-                        let c = tex.pixels[tv * tex.width as usize + tu];
-                        if keyed && c == 0 {
-                            continue;
-                        }
-                        if !decal {
-                            zb[y * w + x] = z;
-                        }
-                        buf[y * w + x] = c;
-                    }
-                }
-            }
-        }
-    }
-}
-
-static CY_SEEN: std::sync::Mutex<(i32, i32, u32)> = std::sync::Mutex::new((i32::MAX, i32::MIN, 0));
-
-fn cy_probe(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
-    if let Some(a) = addrs() {
-        let cy = rd(m.img.link(a.cy)) as i32;
-        let mut g = CY_SEEN.lock().unwrap();
-        *g = (g.0.min(cy), g.1.max(cy), g.2 + 1);
-    }
-    HookResult::Resume(tramp)
-}
-
-fn dots(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
-    let Some(a) = addrs() else { return HookResult::Resume(tramp) };
-    let Some(fs) = with_native(|n| n.frame.take()) else { return HookResult::Resume(tramp) };
-    if !(1900..=2020).contains(&fs.cam[0]) && std::env::var_os("SR_S1_CPU_RENDER").is_none() {
-        return HookResult::Resume(tramp);
-    }
-    let fd = frame_data(a, &fs, None, &crate::vga::palette());
-    let cam = fd.views[0].camera;
-    let back = rd(m.img.link(a.back));
-    if !mem::readable(back, a.width * a.height) {
-        return HookResult::Resume(tramp);
-    }
-    let buf = unsafe { mem::slice_mut(back, a.width * a.height) };
-    {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 60 == 0 {
-            let t = m.img.link(0x4badc);
-            let tab: Vec<String> = [0i32, -100, -500, -1000, -4000].iter().map(|z| format!("{z}:{}", rd(t.wrapping_add((4 * z) as u32)) as i32)).collect();
-            let c = rd(m.img.link(a.camera));
-            let now: Vec<i32> = (0..6).map(|k| rd(c + 4 * k) as i32).collect();
-            let seen = std::mem::replace(&mut *CY_SEEN.lock().unwrap(), (i32::MAX, i32::MIN, 0));
-            crate::info!("s1 wire: cy during the draws {seen:?}");
-            crate::info!("s1 wire: cy now {} (frame {}), pitch now {}, recip {}; camera {c:#x} now {now:?}, at world start {:?}", rd(m.img.link(a.cy)) as i32, fs.cy, rd(m.img.link(a.pitch)) as i32, tab.join(" "), fs.cam);
-        }
-    }
-    if std::env::var_os("SR_S1_CPU_RENDER").is_some() {
-        // into a file of its own: in the back buffer the game's polygons would paint over it
-        static K: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let k = K.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let every: u32 = std::env::var("SR_S1_CPU_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
-        if k % every == every / 2 {
-            DOTS.with(|d| {
-                if let Some(sc) = d.borrow().as_ref() {
-                    let (w, h) = (a.width as usize, a.height as usize);
-                    let mut own = vec![0u8; w * h];
-                    cpu_render(sc, &fs.dynamics, &cam, &mut own, w, h);
-                    let dac = crate::vga::palette();
-                    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-                    for &i in &own {
-                        out.extend(dac[i as usize].map(|v| ((v as u32 & 63) << 2 | (v as u32 & 63) >> 4) as u8));
-                    }
-                    // (not current_exe: in a hook fs is the game's, and it reads the PEB through fs)
-                    let dir = std::path::PathBuf::from(std::env::var_os("SR_S1_CPU_RENDER").unwrap_or_default());
-                    let path = dir.join(format!("wcpu_{k}.ppm"));
-                    let _ = std::fs::write(&path, &out);
-                    // and the game's own picture of the same frame
-                    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-                    for &i in buf.iter() {
-                        out.extend(dac[i as usize].map(|v| ((v as u32 & 63) << 2 | (v as u32 & 63) >> 4) as u8));
-                    }
-                    let _ = std::fs::write(dir.join(format!("game_{k}.ppm")), &out);
-                    crate::info!("s1 wire: CPU picture {k} (camera {:?}, cy {}) written to {}", fs.cam, fs.cy, path.display());
-                }
-            });
-        }
-        return HookResult::Resume(tramp);
-    }
-    DOTS.with(|d| {
-        let d = d.borrow();
-        let Some(sc) = d.as_ref() else { return };
-        for inst in &sc.statics {
-            let o = inst.transform.origin;
-            if (0..3).map(|k| (o[k] - cam.pos[k]).powi(2)).sum::<f64>() > 2.0e4f64.powi(2) {
-                continue;
-            }
-            let mesh = &sc.meshes[inst.mesh as usize];
-            let r = &cam.rot;
-            let view = |i: u32| {
-                let w = inst.transform.apply(mesh.vertices[i as usize].pos);
-                let d = [0, 1, 2].map(|k| w[k] - cam.pos[k]);
-                [0, 1, 2].map(|k| (r[k * 3] as f64 * d[0] + r[k * 3 + 1] as f64 * d[1] + r[k * 3 + 2] as f64 * d[2]) as f32)
-            };
-            // wireframe: each triangle edge with both ends in front of the near plane
-            for t in mesh.indices.chunks_exact(3) {
-                let v = [view(t[0]), view(t[1]), view(t[2])];
-                let far: f32 = std::env::var("SR_S1_WIRE_FAR").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9);
-                if v.iter().any(|p| p[2] < cam.proj.near || p[2] > far) {
-                    continue;
-                }
-                let s = v.map(|p| cam.proj.project(p).unwrap());
-                for e in 0..3 {
-                    let (p, q) = (s[e], s[(e + 1) % 3]);
-                    let n = ((q[0] - p[0]).abs().max((q[1] - p[1]).abs()).ceil() as i32).clamp(1, 2000);
-                    for k in 0..=n {
-                        let f = k as f32 / n as f32;
-                        let (x, y) = ((p[0] + (q[0] - p[0]) * f).round() as i32, (p[1] + (q[1] - p[1]) * f).round() as i32);
-                        if x >= 0 && y >= 0 && (x as u32) < a.width && y < fs.view_h {
-                            buf[(y as u32 * a.width + x as u32) as usize] = 255;
-                        }
-                    }
-                }
-            }
-        }
-    });
-    HookResult::Resume(tramp)
-}
-
-/// `SR_S1_NATIVE=fake` (headless, no renderer): at each shown frame, which drawn frame the picture carries
-/// (by its tag), logged every 300 pictures.
-/// The native view is drawing the race (the world drawn in the last few frames): the 60 fps setting's
-/// in-between frames apply.
 /// The time of the game's next step (60 fps: the ticks it is given end then): its world's time.
 pub fn set_step_at(at: std::time::Instant) {
     *STEP_AT.lock().unwrap() = Some(at);
@@ -2587,27 +1666,9 @@ pub fn set_step_at(at: std::time::Instant) {
 
 static STEP_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
+/// The native view is drawing the race (the world drawn in the last few frames): the 60 fps setting's
+/// in-between frames apply.
 pub fn smooth_active() -> bool {
     let now = crate::vga::frames_shown();
     NATIVE.lock().unwrap().as_ref().is_some_and(|n| n.on && n.last_world.is_some_and(|l| now.wrapping_sub(l) <= 2))
-}
-
-pub fn fake_present() {
-    if !native_fake() {
-        return;
-    }
-    let Some((_, _, px)) = crate::vga::picture() else { return };
-    with_native(|n| {
-        if n.history.is_empty() {
-            return;
-        }
-        n.frames += 1;
-        let behind = n.history.iter().rev().position(|h| h.0 == px[0]);
-        if behind.is_none() {
-            n.tag_misses += 1;
-        }
-        if n.frames % 300 == 0 {
-            crate::info!("s1 native (fake): picture {} shows the drawn frame {behind:?} before the last, {} without a tag", n.frames, n.tag_misses);
-        }
-    });
 }

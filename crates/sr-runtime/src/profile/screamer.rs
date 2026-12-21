@@ -18,8 +18,6 @@ use crate::hooks::HookResult;
 
 #[path = "screamer_sites.rs"]
 mod sites;
-#[path = "screamer_survey.rs"]
-mod survey;
 #[path = "screamer_scene.rs"]
 pub mod scene;
 
@@ -85,11 +83,6 @@ fn install(m: &mut Machine, p: &Program) -> Result<(), String> {
         m.install_hook("joystick buttons", 0x10257, &[0x8b, 0xd0, 0x33, 0xc0, 0xec], joystick::read_buttons)?;
         m.install_hook("joystick axis", 0x10263, &[0x51, 0x57, 0x8b, 0xda, 0x81, 0xeb], joystick::read_axis)?;
     }
-
-    // the world grid's row table pointer (stage 3 survey): STARTL 102FA0h, STARTH 102FA4h
-    survey::ROWS_PTR.store(if p.cstart == 1 { 0x102fa0 } else { 0x102fa4 }, std::sync::atomic::Ordering::Relaxed);
-    // and the model table pointer: STARTL 12153Ch, STARTH 121540h
-    survey::MODELS_PTR.store(if p.cstart == 1 { 0x12153c } else { 0x121540 }, std::sync::atomic::Ordering::Relaxed);
 
     // the moving objects' cull reads the reciprocal table past its end for far objects (crash)
     let cull = if p.cstart == 1 { 0x8a913 } else { 0x8abc3 };
@@ -251,13 +244,11 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
             // 60 fps: the picture at every display refresh until the game's next picture is due (its step, then
             // its work: as long as the last), each in-between frame of the view where it will be when shown
             let work = WORK.with(|w| w.get());
-            scene::fake_present();
             crate::vga::frame_until(Some(clock.max(now) + work));
             let now = Instant::now();
             if clock > now {
                 std::thread::sleep(clock - now);
             }
-            survey::frame(m, survey::ROWS_PTR.load(std::sync::atomic::Ordering::Relaxed));
             crate::stop_point(m);
             LEFT.with(|l| l.set(Some(Instant::now())));
             return HookResult::Resume(tramp);
@@ -266,9 +257,7 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
             std::thread::sleep(clock - now);
         }
     }
-    scene::fake_present();
     crate::vga::frame();
-    survey::frame(m, survey::ROWS_PTR.load(std::sync::atomic::Ordering::Relaxed));
     crate::stop_point(m);
     HookResult::Resume(tramp)
 }

@@ -107,13 +107,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                 }),
                 section("Aspect ratio"),
                 top(choice("aspect", "Aspect", crate::display::ASPECT_NAMES, s.aspect.index(), crate::display::ASPECT_HINT)),
-                sub(choice(
-                    "wide_menus",
-                    "Widescreen menus",
-                    ON_OFF,
-                    s.wide_menus as usize,
-                    "Wider than 4:3: the 3D scenes of the menus fill the width; 2D pictures keep black sides.",
-                )),
             ],
         },
         Tab {
@@ -136,21 +129,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     },
                     "Nearest keeps the original texels crisp at any resolution.",
                 )),
-                advanced("Rarely changed: how overlaps and vertex positions are worked out (the 1997 way or exact)."),
-                sub(choice(
-                    "depth",
-                    "Hidden surfaces",
-                    &["Depth buffer (correct)", "Polygon sorting (original)"],
-                    (!s.depth_buffer) as usize,
-                    "The game sorts polygons and sometimes draws a far one over a near one; the depth buffer resolves every pixel.",
-                )),
-                sub(choice(
-                    "precise",
-                    "Precise geometry",
-                    ON_OFF,
-                    s.precise_geometry as usize,
-                    "Exact vertex positions: no wobbling polygons or seams at high resolutions.",
-                )),
                 section("Frame rate & VSync"),
                 top(choice(
                     "frame_rate",
@@ -162,21 +140,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                 sub(choice("fps_cap", "Frame rate limit", FPS_CAP_NAMES, fps_cap_index(s.fps_cap), "With VSync off and interpolated frames. VSync on: one frame per display refresh.")),
                 top(choice("vsync", "VSync", ON_OFF, s.vsync as usize, "Off: no waiting for the display (may tear on screens without variable refresh).")),
                 top(choice("show_fps", "Show frame rate", ON_OFF, s.show_fps as usize, "Frames per second in the bottom-left corner.")),
-                section("World & detail"),
-                top(choice(
-                    "detail",
-                    "Detail",
-                    &["Maximum (all distances)", "Original (lower when far)"],
-                    (!s.max_detail) as usize,
-                    "Cars, track and scenery at their highest detail at any distance.",
-                )),
-                top(choice(
-                    "visibility",
-                    "World drawn",
-                    &["Original (game's lists)", "Extended"],
-                    s.visibility.min(1) as usize,
-                    "Original: the game's hand-made lists (objects pop up). Extended: all it shows from the track in view.",
-                )),
                 section("Renderer"),
                 top(choice(
                     "renderer",
@@ -184,13 +147,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     &["Original (Software)", "Claude Renderer"],
                     s.native_renderer as usize,
                     "Claude Renderer: the world drawn by a new renderer from the game's own data. Applies from the next race.",
-                )),
-                sub(choice(
-                    "camera_collision",
-                    "Camera collision",
-                    ON_OFF,
-                    s.camera_collision as usize,
-                    "Claude Renderer: the chase cameras stay in front of walls instead of cutting through them.",
                 )),
             ],
         },
@@ -208,7 +164,7 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     "Sound effect mixing",
                     &["Original (11 kHz)", "Full rate (44.1 kHz)"],
                     (!s.original_mixing) as usize,
-                    "Original: mixed at 11025 Hz like the 1997 sound driver. Full: smoother pitch changes.",
+                    "Original: mixed at 11025 Hz like the game's own sound driver. Full: smoother pitch changes.",
                 )),
             ],
         },
@@ -229,13 +185,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     "Automatic: controller if one is connected at start. Applies after a restart.",
                 )),
                 top(choice("menu_buttons", "Controller menu buttons", ON_OFF, s.menu_buttons as usize, "D-pad = arrows, A = Enter, B / Start = Esc, Back = this menu.")),
-                top(choice(
-                    "vibration",
-                    "Vibration",
-                    &["Off", "Low", "Medium", "High"],
-                    p.vibration.index(),
-                    "Controller motors in races: impacts, landings, the road surface. Not with the keyboard.",
-                )),
                 section("Controller dead zones"),
                 top(number("steer_dead_zone", "Steering dead zone", pct(p.steer_dead_zone), (0, 50, 1), "%", "Stick travel ignored around the centre.")),
                 top(number("trigger_dead_zone", "Trigger dead zone", pct(p.trigger_dead_zone), (0, 50, 1), "%", "Trigger travel ignored at rest.")),
@@ -253,51 +202,6 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                 top(choice("pedal_curve", "Pedal response", CURVE_NAMES, curve_index(p.pedal_curve), "Higher = finer control at light throttle and brake.")),
             ],
         },
-        Tab {
-            title: "Gameplay".into(),
-            page: 0,
-            rows: vec![
-                section("Game"),
-                top(choice(
-                    "unlock_all",
-                    "Unlock all content",
-                    ON_OFF,
-                    s.unlock_all as usize,
-                    "All tracks, championships and the bonus car. Your saved progress is not changed.",
-                )),
-                top(choice(
-                    "conditions",
-                    "Race conditions",
-                    &["Game's choice", "Day", "Night", "Fog", "No fog"],
-                    s.conditions.min(sr_runtime::conditions::NO_FOG) as usize,
-                    "No fog clears foggy stages and keeps night races dark. Changes apply mid-race.",
-                )),
-                section("Driving"),
-                top(choice(
-                    "autopilot",
-                    "Autopilot",
-                    if sr_runtime::autopilot::locked_off() { &["Off"] } else { ON_OFF },
-                    sr_runtime::autopilot::is_on() as usize,
-                    if sr_runtime::autopilot::locked_off() {
-                        "Manual driving is locked on for this profile."
-                    } else {
-                        "The game's own AI drives your car. Tab or the left stick click switch it at any time."
-                    },
-                )),
-                advanced("Rarely changed: the simulation rate, which the car physics depends on."),
-                sub(choice(
-                    "sim_rate",
-                    "Simulation rate",
-                    &["33 per second (1997)", "50 per second", "25 per second"],
-                    match s.simulation_rate {
-                        0..=27 => 2,
-                        28..=40 => 0,
-                        _ => 1,
-                    },
-                    "The car physics depends on it: at 33, cars handle as on 1997 PCs. The picture stays smooth.",
-                )),
-            ],
-        },
         crate::crt_menu::tab(s, crt),
     ];
     let mut m = Menu::new(tabs);
@@ -308,28 +212,10 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
 
 /// Dim the options that have no effect with the current values of the ones they depend on.
 fn update_inactive(menu: &mut Menu) {
-    if let Some(i) = menu.item_mut("autopilot") {
-        i.inactive = sr_runtime::autopilot::locked_off();
-    }
     // the limit paces interpolated frames only (`interp` and `native::menus` read it then)
     let interpolated = index(menu, "frame_rate") == 1;
-    // in 4:3 the picture is pillarboxed: there is no width for the menus' scenes to fill
-    let wide = sr_render::Aspect::from_index(index(menu, "aspect")) != sr_render::Aspect::Classic4x3;
     if let Some(i) = menu.item_mut("fps_cap") {
         i.inactive = !interpolated;
-    }
-    if let Some(i) = menu.item_mut("wide_menus") {
-        i.inactive = !wide;
-    }
-    // camera collision corrects the native renderer's camera only
-    let native = index(menu, "renderer") == 1;
-    if let Some(i) = menu.item_mut("camera_collision") {
-        i.inactive = !native;
-    }
-    // keyboard mode: the controller is not the game's input and does not vibrate
-    let keyboard = index(menu, "input") == 1;
-    if let Some(i) = menu.item_mut("vibration") {
-        i.inactive = keyboard;
     }
 }
 
@@ -378,10 +264,6 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
                 crate::display::apply_render_scale(ctx, &mut s, index(menu, id));
                 display = true;
             }
-            "wide_menus" => {
-                s.wide_menus = index(menu, "wide_menus") == 1;
-                sr_runtime::widescreen::MENUS_WIDE.store(s.wide_menus, Relaxed);
-            }
             "aspect" => {
                 crate::display::apply_aspect(ctx, &mut s, index(menu, id));
                 display = true;
@@ -399,29 +281,9 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
                 s.interpolate = index(menu, "frame_rate") == 1;
                 sr_runtime::interp::set_enabled(s.interpolate);
             }
-            "depth" => {
-                s.depth_buffer = index(menu, "depth") == 0;
-                ctx.live.depth.store(s.depth_buffer, Relaxed);
-            }
-            "detail" => {
-                s.max_detail = index(menu, "detail") == 0;
-                sr_runtime::lod::set_forced(s.max_detail);
-            }
-            "visibility" => {
-                s.visibility = index(menu, "visibility").min(1) as u8;
-                sr_runtime::visibility::set_mode(s.visibility);
-            }
-            "precise" => {
-                s.precise_geometry = index(menu, "precise") == 1;
-                sr_runtime::subpixel::set_enabled(s.precise_geometry);
-            }
             "renderer" => {
                 s.native_renderer = index(menu, "renderer") == 1;
                 sr_runtime::native::frame::set_requested(crate::session_native_renderer(s.native_renderer));
-            }
-            "camera_collision" => {
-                s.camera_collision = index(menu, "camera_collision") == 1;
-                sr_runtime::native::camera::set_enabled(s.camera_collision);
             }
             "show_fps" => {
                 s.show_fps = index(menu, "show_fps") == 1;
@@ -449,22 +311,6 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             "steer_curve" => s.pad.steer_curve = CURVES[index(menu, id).min(CURVES.len() - 1)],
             "pedal_curve" => s.pad.pedal_curve = CURVES[index(menu, id).min(CURVES.len() - 1)],
             "compensate" => s.pad.compensate_game_dead_zone = index(menu, id) == 1,
-            "vibration" => s.pad.vibration = sr_input::rumble::Level::ALL[index(menu, id).min(3)],
-            "sim_rate" => {
-                s.simulation_rate = [33, 50, 25][index(menu, "sim_rate").min(2)];
-                sr_runtime::pacing::set_rate(s.simulation_rate);
-            }
-            "autopilot" => {
-                sr_runtime::autopilot::set(index(menu, "autopilot") == 1);
-            }
-            "conditions" => {
-                s.conditions = index(menu, "conditions").min(sr_runtime::conditions::NO_FOG as usize) as u8;
-                sr_runtime::conditions::set(s.conditions);
-            }
-            "unlock_all" => {
-                s.unlock_all = index(menu, "unlock_all") == 1;
-                sr_runtime::unlock::set_enabled(s.unlock_all);
-            }
             _ => {}
         }
     }
@@ -502,13 +348,12 @@ mod tests {
         assert_eq!(unique.len(), ids.len(), "an option twice");
         // every option `apply` knows is in the menu
         for id in [
-            "mode", "resolution", "wide_menus", "aspect", "render_scale", "filter", "vsync", "frame_rate", "depth", "detail", "visibility", "precise", "renderer", "show_fps", "fps_cap", "master",
-            "music", "sfx", "mixing", "input", "menu_buttons", "steer_dead_zone", "trigger_dead_zone", "steer_sensitivity", "steer_curve", "pedal_curve", "compensate", "sim_rate",
-            "autopilot", "unlock_all", "conditions", "vibration", "camera_collision",
+            "mode", "resolution", "aspect", "render_scale", "filter", "vsync", "frame_rate", "renderer", "show_fps", "fps_cap", "master", "music", "sfx", "mixing",
+            "input", "menu_buttons", "steer_dead_zone", "trigger_dead_zone", "steer_sensitivity", "steer_curve", "pedal_curve", "compensate",
         ] {
             assert!(ids.contains(&id), "{id} missing");
         }
-        assert_eq!(ids.len(), 33);
+        assert_eq!(ids.len(), 22);
         // every tab, every group open, without scrolling at 720p, 1080p and 2160p, 16:9 and 4:3
         for (w, h, scale) in [(1280, 720, 2), (960, 720, 2), (1920, 1080, 2), (1440, 1080, 2), (3840, 2160, 4), (2880, 2160, 4)] {
             let l = Layout::new(&m, w, h);
@@ -524,13 +369,11 @@ mod tests {
         let crt = sr_crt::CrtLive::new(Default::default(), None);
         let m = build(&s, &crt);
         assert!(m.item("fps_cap").unwrap().inactive);
-        assert!(m.item("wide_menus").unwrap().inactive);
         s.interpolate = true;
         for a in [sr_render::Aspect::Auto, sr_render::Aspect::Wide16x9, sr_render::Aspect::Wide21x9, sr_render::Aspect::Wide32x9] {
             s.aspect = a;
             let m = build(&s, &crt);
             assert!(!m.item("fps_cap").unwrap().inactive);
-            assert!(!m.item("wide_menus").unwrap().inactive);
         }
     }
 }

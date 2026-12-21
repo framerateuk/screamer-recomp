@@ -141,10 +141,6 @@ fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
-fn path(p: &Option<PathBuf>) -> String {
-    p.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
-}
-
 /// `desktop` (or empty) or `WIDTHxHEIGHT@HZ` (spaces allowed, `Hz` optional).
 fn parse_mode(v: &str) -> Result<Option<(u32, u32, u32)>, ()> {
     let v = v.trim().to_ascii_lowercase().replace(' ', "");
@@ -266,13 +262,9 @@ impl Settings {
             InputMode::Controller => "controller",
         };
         let pct = |x: f32| (x * 100.0).round() as i32;
-        let ini = format!(
-            "; Screamer Rally settings. Edit while the game is not running.\n\
-             \n\
-             [game]\n\
-             ; your Screamer Rally: the CD image (.mds, .cue or .iso: with the CD music) or the folder of the\n\
-             ; DOS game installed without its CD (no music); asked for when missing. Its language is the game's\n\
-             path = {}\n\
+        format!(
+            "; Screamer settings. Edit while the game is not running. The game is SCREAMER\\ (the installed game)\n\
+             ; and disc\\ (its CD image) beside the program.\n\
              \n\
              [display]\n\
              ; windowed, borderless (fullscreen on the window's monitor, at its resolution) or exclusive\n\
@@ -288,8 +280,6 @@ impl Settings {
              ; stretching); 16:9, 21:9 (2.37:1), 32:9 or 4:3: the picture has that shape, the scene as wide\n\
              ; as it, with black bars where the window's shape differs\n\
              aspect = {}\n\
-             ; wide windows: the menus' 3D scenes fill the width too (2D pictures keep black sides)\n\
-             wide_menus = {}\n\
              \n\
              [graphics]\n\
              ; the 3D scene drawn at this percentage of the screen's resolution, 50 to 200 (100 = as is; below:\n\
@@ -303,33 +293,18 @@ impl Settings {
              interpolate = {}\n\
              ; with vsync off: at most this many frames per second (0 = no limit)\n\
              fps_cap = {}\n\
-             ; on: overlapping surfaces are resolved per pixel (depth buffer); off: the game's own\n\
-             ; polygon sorting decides what is in front (as in 1997, with its occasional errors)\n\
-             depth_buffer = {}\n\
              ; frame rate counter in the bottom-left corner\n\
              show_fps = {}\n\
-             ; maximum: cars, track and scenery always at their highest detail level; original: the\n\
-             ; game lowers the detail with distance (its track sections show cracks where levels meet)\n\
-             detail = {}\n\
-             ; on: 3D vertices at their exact positions; off: rounded to the game's 640 x 400 grid as in\n\
-             ; 1997 (at high resolutions polygons then wobble and seams open between them)\n\
-             precise_geometry = {}\n\
-             ; what of the world is drawn: extended (everything the game shows from any part of the track\n\
-             ; in view; default) or original (the game's hand-made lists exactly, as in 1997: objects pop\n\
-             ; up where the lists end)\n\
-             visibility = {}\n\
              ; claude: the Claude Renderer draws the world from the game's data (default); original: the\n\
              ; game's own software drawing, as in 1995. Applies from the next race\n\
              renderer = {}\n\
-             ; Claude Renderer: the chase cameras stay in front of walls instead of cutting through them\n\
-             camera_collision = {}\n\
              \n\
              [audio]\n\
              ; percent, on top of the game's own volume settings\n\
              master_volume = {}\n\
              music_volume = {}\n\
              sfx_volume = {}\n\
-             ; sound effects: original (mixed at 11025 Hz like the 1997 sound driver) or full (44.1 kHz)\n\
+             ; sound effects: original (mixed at 11025 Hz like the game's own sound driver) or full (44.1 kHz)\n\
              mixing = {}\n\
              \n\
              [controls]\n\
@@ -338,18 +313,6 @@ impl Settings {
              input = {input}\n\
              ; D-pad = arrow keys, A = Enter, B / Start = Esc (menus and pause)\n\
              menu_buttons = {}\n\
-             ; controller vibration in races (impacts, landings, the road surface): off, low, medium or high\n\
-             vibration = {}\n\
-             \n\
-             [gameplay]\n\
-             ; all tracks and cars selectable; your saved progress is not changed\n\
-             unlock_all = {}\n\
-             ; races at night or in fog: game (as the game chooses: some championship stages), day, night\n\
-             ; or fog on every race; no_fog keeps the original time of day and clears fog\n\
-             conditions = {}\n\
-             ; simulation steps per second: 33 (as 1997 hardware ran the game; default), 50 or 25. The car\n\
-             ; physics depends on it (at 50 cars slide more); the picture stays smooth at any rate\n\
-             simulation_rate = {}\n\
              \n\
              [controller]\n\
              ; inputs: LX LY RX RY (stick axes), LX+ LX- LY+ ... (half axes), LT RT (triggers),\n\
@@ -376,7 +339,6 @@ impl Settings {
              compensate_game_dead_zone = {}\n\
              \n\
              {}",
-            path(&self.game),
             match self.window {
                 sr_render::window::WindowMode::Windowed => "windowed",
                 sr_render::window::WindowMode::Borderless => "borderless",
@@ -386,27 +348,17 @@ impl Settings {
             self.height,
             self.exclusive_resolution.map_or("desktop".to_string(), |(w, h, hz)| format!("{w}x{h}@{hz}")),
             self.aspect.key(),
-            on_off(self.wide_menus),
             self.render_scale,
             on_off(self.vsync),
             on_off(self.interpolate),
             self.fps_cap,
-            on_off(self.depth_buffer),
             on_off(self.show_fps),
-            if self.max_detail { "maximum" } else { "original" },
-            on_off(self.precise_geometry),
-            ["original", "extended"][self.visibility.min(1) as usize],
             if self.native_renderer { "claude" } else { "original" },
-            on_off(self.camera_collision),
             pct(self.master_volume),
             pct(self.music_volume),
             pct(self.sfx_volume),
             if self.original_mixing { "original" } else { "full" },
             on_off(self.menu_buttons),
-            p.vibration.key(),
-            on_off(self.unlock_all),
-            ["game", "day", "night", "fog", "no_fog"][self.conditions.min(sr_runtime::conditions::NO_FOG) as usize],
-            self.simulation_rate,
             sources(&p.steer),
             sources(&p.accelerate),
             sources(&p.brake),
@@ -422,8 +374,7 @@ impl Settings {
             p.pedal_curve,
             on_off(p.compensate_game_dead_zone),
             self.crt_ini(true),
-        );
-        screamer_header(&ini)
+        )
     }
 
     /// Settings written by the previous version with its default controller layout (Y / X
@@ -710,14 +661,6 @@ impl Settings {
 
 /// The settings file's opening lines: the game's name, and its place (`SCREAMER\\` and `disc\\`
 /// beside the program; `path` is not used).
-fn screamer_header(ini: &str) -> String {
-    let Some(at) = ini.find("path = ") else { return ini.to_string() };
-    let head = "; Screamer settings. Edit while the game is not running.\n\
-                \n\
-                [game]\n\
-                ; not used: the game is SCREAMER\\ (the installed game) and disc\\ (its CD image) beside the program\n";
-    format!("{head}{}", &ini[at..])
-}
 
 #[cfg(test)]
 mod tests {
@@ -738,7 +681,8 @@ mod tests {
         assert_eq!(s.game.as_deref(), Some(Path::new("C:\\games\\sr")));
         let (back, _) = Settings::parse(&s.to_ini());
         assert_eq!(back.to_ini(), s.to_ini());
-        assert!(Settings::default().to_ini().contains("\npath = \n"));
+        // (the game is found beside the program: the path is read, not written)
+        assert!(!Settings::default().to_ini().contains("path ="));
         // earlier versions' keys: read (by key name), never written back, no warnings
         let (s, warn) = Settings::parse("[game]\nlanguage = English\ndisc_italian = C:\\cd\\Screamer Rally.mds\ndisc_english = D:\\en\\srally.cue\n");
         assert!(warn.is_empty(), "{warn:?}");
@@ -762,10 +706,8 @@ mod tests {
     fn vibration_setting() {
         use sr_input::rumble::Level;
         assert_eq!(Settings::default().pad.vibration, Level::Medium);
-        assert!(Settings::default().to_ini().contains("\nvibration = medium\n"));
         let (s, warn) = Settings::parse("[controls]\nvibration = High\n");
         assert!(warn.is_empty() && s.pad.vibration == Level::High, "{warn:?}");
-        assert!(s.to_ini().contains("\nvibration = high\n"));
         let (s, warn) = Settings::parse("[controls]\nvibration = strong\n");
         assert!(s.pad.vibration == Level::Medium && warn.len() == 1);
     }
@@ -823,10 +765,10 @@ mod tests {
         // earlier versions' keys and values: no warnings
         let (s, warn) = Settings::parse("[graphics]\ndraw_distance = 150\nvisibility = everything\n");
         assert!(s.visibility == 1 && warn.is_empty(), "{warn:?}");
-        // camera collision: on by default, a plain on / off
-        assert!(Settings::default().camera_collision && Settings::default().to_ini().contains("camera_collision = on"));
-        let (s, warn) = Settings::parse("[graphics]\ncamera_collision = off\n");
-        assert!(!s.camera_collision && warn.is_empty() && s.to_ini().contains("camera_collision = off"));
+        // Screamer Rally's and Screamer 2's options: read, not written (no effect in Screamer)
+        let (s, warn) = Settings::parse("[graphics]\ncamera_collision = off\ndetail = original\n[gameplay]\nunlock_all = on\n");
+        assert!(!s.camera_collision && warn.is_empty(), "{warn:?}");
+        assert!(["camera_collision", "detail", "visibility", "unlock_all", "simulation_rate", "vibration", "wide_menus"].iter().all(|k| !s.to_ini().contains(&format!("\n{k} ="))));
     }
 
     #[test]

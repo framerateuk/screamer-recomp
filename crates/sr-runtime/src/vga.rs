@@ -611,22 +611,11 @@ fn compose(p: &mut Presenter, first: bool) -> Option<(u32, u32, [[u8; 3]; 256])>
         // over the 3D layer (the race) the HUD's elements follow the widescreen view's edges; a picture of its
         // own (menus) stays whole and centred
         let (parts, sprites) = match &layer {
-            Some(l) if std::env::var_os("SR_S1_HUD_CENTRED").is_none() => {
+            Some(l) => {
                 let parts = hud_parts(&p.mask, w, h);
                 let mut sprites: Vec<_> = l.dim_sprite(w, h).into_iter().collect();
                 sprites.extend(l.shade_sprites(&p.pixels, w, h, &parts));
                 (parts, sprites)
-            }
-            Some(l) => {
-                let whole = crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 };
-                let mut sprites: Vec<_> = l.dim_sprite(w, h).into_iter().collect();
-                sprites.extend(l.shade_sprites(&p.pixels, w, h, &[]).into_iter().map(|mut s| {
-                    if s.anchor != 2 {
-                        s.anchor = 0;
-                    }
-                    s
-                }));
-                (vec![whole], sprites)
             }
             None => (vec![crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 }], Vec::new()),
         };
