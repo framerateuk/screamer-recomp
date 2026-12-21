@@ -1,4 +1,4 @@
-# Build a release and pack it for players: dist\ScreamerRally-<version>.zip
+# Build a release and pack it for players: dist\ScreamerRecomp-<version>.zip
 #
 # The package holds the program, its documentation and the CRT shader library - never game
 # data (the player supplies their own CD image).
@@ -20,7 +20,7 @@ if ($LASTEXITCODE -ne 0) { throw "build failed" }
 cargo build --release --target i686-pc-windows-msvc -p srtool
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
-$name = "ScreamerRally-$version"
+$name = "ScreamerRecomp-$version"
 # The zip is made from a clean staging folder. dist\<name> (where the program can be run
 # from) only gets its program files replaced: the player's data\ and logs\ next to the
 # program (settings, the remembered disc image, saves) are never touched.
@@ -28,8 +28,8 @@ $stage = Join-Path $root "dist\.stage\$name"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-Copy-Item "target\i686-pc-windows-msvc\release\ScreamerRally.exe" $stage
-Copy-Item "docs\USER_GUIDE.md" (Join-Path $stage "README.md")
+Copy-Item "target\i686-pc-windows-msvc\release\ScreamerRecomp.exe" $stage
+Copy-Item "README.md" (Join-Path $stage "README.md")
 Copy-Item "LICENSE" (Join-Path $stage "LICENSE.txt")
 
 $sg = if ($env:SHADERGLASS) { $env:SHADERGLASS } else { Join-Path $root "work\thirdparty\ShaderGlass" }
@@ -47,12 +47,12 @@ if (Test-Path (Join-Path $sg "ShaderGlass\Shaders\RetroArch.h")) {
 }
 
 @"
-Screamer Rally for Windows $version
+Screamer Recomp $version
 
 This program is free software: you can redistribute it and/or modify it under the terms of
 the GNU General Public License version 3 (LICENSE.txt). It comes with no warranty.
-It contains no part of the original game: Screamer Rally and its logo (shown in the first-run
-window) are (c) 1997 Milestone / Virgin Interactive; you need your own copy of the game.
+It contains no part of the original game: Screamer is (c) 1995 Graffiti / Virgin Interactive;
+you need your own copy of the game.
 
 CRT emulation (the CRT tab) is a port of ShaderGlass, https://github.com/mausimus/ShaderGlass,
 Copyright (C) 2021-2025 mausimus (mausimus.net), GNU General Public License v3.0.
