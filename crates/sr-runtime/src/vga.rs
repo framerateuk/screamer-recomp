@@ -363,14 +363,48 @@ impl Layer {
         i == self.key || self.shades.iter().any(|s| s.1 != 0 && s.0 == i)
     }
 
-    /// The black layer under the shaded pixels, cut to their bounding box.
-    fn shade_sprite(&self, pixels: &[u8], w: u32, h: u32) -> Option<crate::glide::Sprite2D> {
-        let alpha = |i: u8| self.shades.iter().find(|s| s.1 != 0 && s.0 == i).map(|s| s.1);
-        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-        for (n, &i) in pixels.iter().enumerate() {
-            if alpha(i).is_some() {
-                let (x, y) = (n as u32 % w, n as u32 / w);
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+    fn alpha(&self, i: u8) -> Option<u8> {
+        self.shades.iter().find(|s| s.1 != 0 && s.0 == i).map(|s| s.1)
+    }
+
+    /// The black layers under the shaded pixels. Shading across the picture's whole width (the "Play again?"
+    /// screen) is one layer stretched over the widescreen sides too; otherwise each shaded box (the minimap's)
+    /// is its own layer, anchored with the HUD element over it (`parts`, the picture's own pixels).
+    fn shade_sprites(&self, pixels: &[u8], w: u32, h: u32, parts: &[crate::glide::LfbPart]) -> Vec<crate::glide::Sprite2D> {
+        let shaded: Vec<bool> = pixels.iter().map(|&i| self.alpha(i).is_some()).collect();
+        let row_used: Vec<bool> = (0..h as usize).map(|y| shaded[y * w as usize..][..w as usize].iter().any(|&s| s)).collect();
+        let col_any = |y0: u32, y1: u32| -> Vec<bool> { (0..w).map(|x| (y0..y1).any(|y| shaded[(y * w + x) as usize])).collect() };
+        let whole = col_any(0, h);
+        if whole.first() == Some(&true) && whole.last() == Some(&true) {
+            return self.shade_sprite(pixels, w, (0, 0, w, h), 2).into_iter().collect();
+        }
+        let mut out = Vec::new();
+        for (y0, y1) in crate::glide::runs(&row_used, 4) {
+            for (x0, x1) in crate::glide::runs(&col_any(y0, y1), crate::glide::LFB_ELEMENT_GAP) {
+                let overlap = |p: &crate::glide::LfbPart| {
+                    let ox = x1.min(p.x1).saturating_sub(x0.max(p.x0));
+                    let oy = y1.min(p.y1).saturating_sub(y0.max(p.y0));
+                    ox as u64 * oy as u64
+                };
+                let anchor = match parts.iter().filter(|p| overlap(p) > 0).max_by_key(|p| overlap(p)) {
+                    Some(p) => p.anchor,
+                    None => hud_anchor(x0, x1, w),
+                };
+                out.extend(self.shade_sprite(pixels, w, (x0, y0, x1, y1), anchor));
+            }
+        }
+        out
+    }
+
+    /// The black layer under the shaded pixels within `rect`, cut to their bounding box.
+    fn shade_sprite(&self, pixels: &[u8], w: u32, rect: (u32, u32, u32, u32), anchor: i32) -> Option<crate::glide::Sprite2D> {
+        let alpha = |i: u8| self.alpha(i);
+        let (mut x0, mut y0, mut x1, mut y1) = (rect.2, rect.3, rect.0, rect.1);
+        for y in rect.1..rect.3 {
+            for x in rect.0..rect.2 {
+                if alpha(pixels[(y * w + x) as usize]).is_some() {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                }
             }
         }
         if x1 <= x0 || y1 <= y0 {
@@ -399,8 +433,6 @@ impl Layer {
             }
         }
         let pic = std::sync::Arc::new(crate::glide::Picture { key: hash, w: bw, h: bh, rgba });
-        // shading the picture's whole width (the "Play again?" screen) shades the widescreen sides too
-        let anchor = if x0 == 0 && x1 == w { 2 } else { 0 };
         Some(crate::glide::Sprite2D { pic, dst: [x0 as f32, y0 as f32, bw as f32, bh as f32], clip: [x0 as i32, y0 as i32, x1 as i32, y1 as i32], anchor })
     }
 
@@ -415,14 +447,46 @@ impl Layer {
         Some(crate::glide::Sprite2D { pic, dst: [0.0, 0.0, w as f32, h as f32], clip: [0, 0, w as i32, h as i32], anchor: 2 })
     }
 }
+/// The side a HUD element over picture columns `x0..x1` follows in a widescreen view (`crate::glide::hud_anchor`,
+/// in 640 columns).
+fn hud_anchor(x0: u32, x1: u32, w: u32) -> i32 {
+    let k = 640.0 / w.max(1) as f32;
+    crate::glide::hud_anchor(x0 as f32 * k, (x1 - 1) as f32 * k)
+}
+
+/// The picture over the 3D layer split into HUD elements (bands of rows, then runs of columns, separated by
+/// empty space: `mask` marks the picture's own pixels), each anchored to its side as in Screamer 2's race view:
+/// lap, times and minimap follow the left edge, position and speedometer the right, the rest stays centred.
+fn hud_parts(mask: &[bool], w: u32, h: u32) -> Vec<crate::glide::LfbPart> {
+    let row_used: Vec<bool> = (0..h as usize).map(|y| mask[y * w as usize..][..w as usize].iter().any(|&m| m)).collect();
+    let mut parts = Vec::new();
+    for (y0, y1) in crate::glide::runs(&row_used, 4) {
+        let col_used: Vec<bool> = (0..w).map(|x| (y0..y1).any(|y| mask[(y * w + x) as usize])).collect();
+        for (x0, x1) in crate::glide::runs(&col_used, crate::glide::LFB_ELEMENT_GAP) {
+            // a full-width element (a bar or a whole screen of text) stays where it is
+            let anchor = if x0 == 0 && x1 == w { 0 } else { hud_anchor(x0, x1, w) };
+            parts.push(crate::glide::LfbPart { x0, x1, y0, y1, anchor });
+        }
+    }
+    parts
+}
+
 static UNDERLAY: std::sync::OnceLock<Underlay> = std::sync::OnceLock::new();
 
 pub fn set_underlay(f: Underlay) {
     let _ = UNDERLAY.set(f);
 }
 
+static FRAMES_SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Frames shown so far.
+pub fn frames_shown() -> u32 {
+    FRAMES_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The game finished a frame (its frame wait): show the picture. Guest thread only.
 pub fn frame() {
+    FRAMES_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = PRESENTER.lock().unwrap();
     let Some(p) = guard.as_mut() else { return };
     let snap = {
@@ -468,9 +532,29 @@ pub fn frame() {
             Some(l) => p.mask.extend(p.pixels.iter().map(|&i| !l.through(i))),
             None => p.mask.resize(p.px.len(), true),
         }
-        let sprites: Vec<_> = layer.iter().flat_map(|l| [l.dim_sprite(w, h), l.shade_sprite(&p.pixels, w, h)]).flatten().collect();
-        let part = crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 };
-        b.lfb_write((0, 0, w, h), &p.px, &p.mask, &[part], None, &sprites);
+        // over the 3D layer (the race) the HUD's elements follow the widescreen view's edges; a picture of its
+        // own (menus) stays whole and centred
+        let (parts, sprites) = match &layer {
+            Some(l) if std::env::var_os("SR_S1_HUD_CENTRED").is_none() => {
+                let parts = hud_parts(&p.mask, w, h);
+                let mut sprites: Vec<_> = l.dim_sprite(w, h).into_iter().collect();
+                sprites.extend(l.shade_sprites(&p.pixels, w, h, &parts));
+                (parts, sprites)
+            }
+            Some(l) => {
+                let whole = crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 };
+                let mut sprites: Vec<_> = l.dim_sprite(w, h).into_iter().collect();
+                sprites.extend(l.shade_sprites(&p.pixels, w, h, &[]).into_iter().map(|mut s| {
+                    if s.anchor != 2 {
+                        s.anchor = 0;
+                    }
+                    s
+                }));
+                (vec![whole], sprites)
+            }
+            None => (vec![crate::glide::LfbPart { x0: 0, x1: w, y0: 0, y1: h, anchor: 0 }], Vec::new()),
+        };
+        b.lfb_write((0, 0, w, h), &p.px, &p.mask, &parts, None, &sprites);
         b.swap(1);
     }
     if let Some((dir, every)) = &p.dump {

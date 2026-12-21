@@ -55,6 +55,9 @@ pub fn start(thread: HANDLE) {
                     })
                     .collect();
                 crate::info!("sampler, last 5 s ({total} samples): {}", top.join(", "));
+                // the guest's own code apart (host waits and drivers hide it in the list above)
+                let guest: Vec<String> = v.iter().filter_map(|(a, c)| m.img.to_link(*a).map(|l| format!("{l:#07x} {c}"))).take(12).collect();
+                crate::info!("sampler, last 5 s, guest code (to frame {}): {}", crate::vga::frames_shown(), guest.join(", "));
                 since = std::time::Instant::now();
             }
             std::thread::sleep(std::time::Duration::from_micros(500));

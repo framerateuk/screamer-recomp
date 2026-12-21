@@ -283,7 +283,7 @@ fn palette_hash(p: &[u32; 256]) -> u64 {
 }
 
 /// Runs of `true` in `used` (as half-open ranges), joined across gaps shorter than `gap`.
-fn runs(used: &[bool], gap: u32) -> Vec<(u32, u32)> {
+pub(crate) fn runs(used: &[bool], gap: u32) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
     for (i, &u) in used.iter().enumerate() {
         if !u {
@@ -302,12 +302,12 @@ fn runs(used: &[bool], gap: u32) -> Vec<(u32, u32)> {
 /// of text stay one element (the intro's credits: gaps of about 16 columns, a line split
 /// into words put a word in the outer quarter at the screen's edge); the race HUD's
 /// elements on the same rows are 168 or more apart.
-const LFB_ELEMENT_GAP: u32 = 64;
+pub(crate) const LFB_ELEMENT_GAP: u32 = 64;
 
 /// Which side a HUD element spanning game columns `x0..=x1` belongs to: elements in the
 /// outer quarters of the screen follow its edges (lap, times, position, speedometer);
 /// the rest stays centred (progress bar and its markers, messages).
-fn hud_anchor(x0: f32, x1: f32) -> i32 {
+pub(crate) fn hud_anchor(x0: f32, x1: f32) -> i32 {
     let c = (x0 + x1) / 2.0;
     if c < 160.0 {
         -1
