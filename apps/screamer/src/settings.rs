@@ -52,8 +52,8 @@ pub struct Settings {
     pub precise_geometry: bool,
     /// World visibility: 0 the game's lists, 1 extended.
     pub visibility: u8,
-    /// The world drawn by the Claude Renderer (the native renderer) instead of the game's
-    /// Glide drawing (`graphics.renderer = claude`, the default; `glide`: as in 1997).
+    /// The world drawn by the Claude Renderer (the native renderer) instead of the game's own
+    /// software drawing (`graphics.renderer = claude`, the default; `original`: as in 1995).
     pub native_renderer: bool,
     /// Native renderer: the chase cameras kept in front of walls (`graphics.camera_collision`,
     /// on by default; only the drawn camera changes).
@@ -120,14 +120,13 @@ impl Default for Settings {
             crt_recent: Vec::new(),
             crt_params: BTreeMap::new(),
         };
-        if crate::SCREAMER2 { screamer2_defaults(s) } else { s }
+        screamer_defaults(s)
     }
 }
 
-/// The Screamer 2 build's defaults (tested on the Deck, 18 Dec 2026): no depth buffer (the game
-/// sorts its polygons; with one the smoke and grass puffs sank into the ground), bilinear
-/// filtering as on a Voodoo card, borderless fullscreen.
-fn screamer2_defaults(mut s: Settings) -> Settings {
+/// Screamer's defaults (as Screamer 2 Recomp's, tested on the Deck, 18 Dec 2026): no depth buffer,
+/// bilinear filtering, borderless fullscreen.
+fn screamer_defaults(mut s: Settings) -> Settings {
     s.depth_buffer = false;
     s.filter = sr_render::Filter::Bilinear;
     s.window = sr_render::window::WindowMode::Borderless;
@@ -319,8 +318,8 @@ impl Settings {
              ; in view; default) or original (the game's hand-made lists exactly, as in 1997: objects pop\n\
              ; up where the lists end)\n\
              visibility = {}\n\
-             ; claude: the Claude Renderer draws the world from the game's data (default); glide: the game\n\
-             ; draws it as in 1997. Applies from the next race\n\
+             ; claude: the Claude Renderer draws the world from the game's data (default); original: the\n\
+             ; game's own software drawing, as in 1995. Applies from the next race\n\
              renderer = {}\n\
              ; Claude Renderer: the chase cameras stay in front of walls instead of cutting through them\n\
              camera_collision = {}\n\
@@ -397,7 +396,7 @@ impl Settings {
             if self.max_detail { "maximum" } else { "original" },
             on_off(self.precise_geometry),
             ["original", "extended"][self.visibility.min(1) as usize],
-            if self.native_renderer { "claude" } else { "glide" },
+            if self.native_renderer { "claude" } else { "original" },
             on_off(self.camera_collision),
             pct(self.master_volume),
             pct(self.music_volume),
@@ -424,7 +423,7 @@ impl Settings {
             on_off(p.compensate_game_dead_zone),
             self.crt_ini(true),
         );
-        if crate::SCREAMER2 { screamer2_header(&ini) } else { ini }
+        screamer_header(&ini)
     }
 
     /// Settings written by the previous version with its default controller layout (Y / X
@@ -547,7 +546,7 @@ impl Settings {
                 .map(|x| s.visibility = x)
                 .is_some(),
                 "graphics.renderer" => match v.to_ascii_lowercase().as_str() {
-                    "glide" | "original" => Some(false),
+                    "original" | "software" | "glide" => Some(false),
                     "claude" | "native" => Some(true),
                     _ => None,
                 }
@@ -709,14 +708,14 @@ impl Settings {
     }
 }
 
-/// The settings file's opening lines for the Screamer 2 build: its name, and the game's place
-/// (`S2\\` and `disc\\` beside the program; `path` is not used).
-fn screamer2_header(ini: &str) -> String {
+/// The settings file's opening lines: the game's name, and its place (`SCREAMER\\` and `disc\\`
+/// beside the program; `path` is not used).
+fn screamer_header(ini: &str) -> String {
     let Some(at) = ini.find("path = ") else { return ini.to_string() };
-    let head = "; Screamer 2 settings. Edit while the game is not running.\n\
+    let head = "; Screamer settings. Edit while the game is not running.\n\
                 \n\
                 [game]\n\
-                ; not used: the game is S2\\ (the installed game, with S2_3DFX.EXE) and disc\\ (its CD image) beside the program\n";
+                ; not used: the game is SCREAMER\\ (the installed game) and disc\\ (its CD image) beside the program\n";
     format!("{head}{}", &ini[at..])
 }
 
@@ -810,9 +809,12 @@ mod tests {
     fn renderer_switch() {
         assert!(Settings::default().native_renderer, "the Claude Renderer is the default");
         assert!(Settings::default().to_ini().contains("renderer = claude"));
+        let (s, warn) = Settings::parse("[graphics]\nrenderer = original\n");
+        assert!(!s.native_renderer && warn.is_empty());
+        assert!(s.to_ini().contains("renderer = original"));
+        // Screamer 2 Recomp's name
         let (s, warn) = Settings::parse("[graphics]\nrenderer = glide\n");
         assert!(!s.native_renderer && warn.is_empty());
-        assert!(s.to_ini().contains("renderer = glide"));
         // earlier versions' name
         let (s, warn) = Settings::parse("[graphics]\nrenderer = native\n");
         assert!(s.native_renderer && warn.is_empty());

@@ -122,13 +122,11 @@ target:
 
 ```powershell
 rustup target add i686-pc-windows-msvc
-$env:SR_GAME = "screamer2"; $env:SR_ICON = "screamer2.ico"
 cargo build --release -p screamer --no-default-features
 ```
 
-The program is `target\i686-pc-windows-msvc\release\ScreamerRally.exe`; rename it to
-`Screamer2Recomp.exe`. `SR_GAME=screamer2` makes the Screamer 2 build (without it you get
-Screamer Rally Recomp, as upstream); `SR_ICON` picks its icon. On macOS or Linux,
+The program is `target\i686-pc-windows-msvc\release\ScreamerRecomp.exe`. There are no build
+switches: this repository builds Screamer only. On macOS or Linux,
 [cargo-xwin](https://github.com/rust-cross/cargo-xwin) builds the same with
 `cargo xwin build --release --target i686-pc-windows-msvc -p screamer --no-default-features`.
 

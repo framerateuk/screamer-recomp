@@ -59,7 +59,9 @@ pub fn install_starth(m: &mut Machine) -> Result<(), String> {
 
 fn install(m: &mut Machine, p: &Program) -> Result<(), String> {
     m.core_only = true;
-    crate::interp::set_enabled(false);
+    // the 60 fps setting: the native view's in-between frames (`screamer_scene`, `vga::frame_until`); the Glide
+    // path's interpolation (`interp`) is never reached here
+    crate::interp::set_enabled(m.options.interpolate);
     use super::strt3fx::{CSTART_BYTES, cstart_dos4g};
     m.install_hook_arg("cstart: DOS/4GW environment setup", p.cstart_at, CSTART_BYTES, cstart_dos4g, p.cstart)?;
 
@@ -213,7 +215,13 @@ fn pause_menu(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
 /// waited for).
 fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     use std::time::{Duration, Instant};
-    thread_local! { static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
+    thread_local! {
+        static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+        /// When the last frame went back to the game (60 fps).
+        static LEFT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+        /// The game's work per frame, averaged (60 fps).
+        static WORK: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_millis(5)) };
+    }
     if !crate::time::cooperative_timer() {
         return s2_soft::tick_wait(m, f, tramp);
     }
@@ -223,6 +231,13 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     let tick = Duration::from_secs_f64(1.0 / crate::events::HMI_BASE_HZ);
     if let Some(s) = m.sched.as_ref() {
         let now = Instant::now();
+        // the game's work between two frames (60 fps: when its next picture will be ready)
+        if let Some(l) = LEFT.with(|l| l.take()) {
+            let took = now - l;
+            if took < Duration::from_millis(100) {
+                WORK.with(|w| w.set(w.get().mul_f64(0.9) + took.mul_f64(0.1)));
+            }
+        }
         let mut clock = CLOCK.with(|c| c.get()).unwrap_or(now).max(now - Duration::from_millis(100));
         let mut n = 0;
         while n < 1000 && (unsafe { crate::mem::rd32(counter) } < target || clock + tick <= now) {
@@ -231,6 +246,22 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
             n += 1;
         }
         CLOCK.with(|c| c.set(Some(clock)));
+        scene::set_step_at(clock);
+        if crate::interp::enabled() && scene::smooth_active() {
+            // 60 fps: the picture at every display refresh until the game's next picture is due (its step, then
+            // its work: as long as the last), each in-between frame of the view where it will be when shown
+            let work = WORK.with(|w| w.get());
+            scene::fake_present();
+            crate::vga::frame_until(Some(clock.max(now) + work));
+            let now = Instant::now();
+            if clock > now {
+                std::thread::sleep(clock - now);
+            }
+            survey::frame(m, survey::ROWS_PTR.load(std::sync::atomic::Ordering::Relaxed));
+            crate::stop_point(m);
+            LEFT.with(|l| l.set(Some(Instant::now())));
+            return HookResult::Resume(tramp);
+        }
         if clock > now {
             std::thread::sleep(clock - now);
         }

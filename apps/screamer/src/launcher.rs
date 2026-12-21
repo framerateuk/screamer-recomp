@@ -1,4 +1,4 @@
-//! First stage of `ScreamerRally.exe`: start the real game process suspended and reserve
+//! First stage of `ScreamerRecomp.exe`: start the real game process suspended and reserve
 //! the conventional memory region in it before Windows' loader can use that range.
 //!
 //! Windows places the process parameters, both thread stacks and locale tables in the

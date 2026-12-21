@@ -1,13 +1,13 @@
 [package]
 name = "screamer"
-description = "Screamer Rally for modern Windows, running the original game code natively"
+description = "Screamer (1995) for modern Windows and the Steam Deck, running the original game code natively"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "ScreamerRally"
+name = "ScreamerRecomp"
 path = "src/main.rs"
 
 [dependencies]

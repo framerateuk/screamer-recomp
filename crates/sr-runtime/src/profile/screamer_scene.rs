@@ -171,7 +171,7 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
         crate::info!("s1 dots: on");
         return Ok(());
     }
-    if native_wanted() {
+    if native_override() != Some(false) {
         if startl {
             crate::info!("s1 native: STARTH only for now (STARTL draws its own world)");
         } else {
@@ -186,16 +186,19 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
             if std::env::var_os("SR_S1_ORDER_LOG").is_some() {
                 m.install_observer("s1 native: polygon order pick (logged)", 0x8a848, order_probe)?;
             }
-            crate::info!("s1 native: on");
+            crate::info!("s1 native: hooks in ({})", match native_override() { Some(_) => "forced on by SR_S1_NATIVE", None => "the renderer setting decides at each race's start" });
         }
     }
     Ok(())
 }
 
-/// `SR_S1_NATIVE=1`: the world through the native renderer (stage 4). `SR_S1_NATIVE=fake` (diagnostics, for
-/// headless runs without a renderer): the game skips its sky and world as if the native view were drawn.
-fn native_wanted() -> bool {
-    std::env::var("SR_S1_NATIVE").is_ok_and(|v| v != "0")
+/// The world through the native renderer (the Claude Renderer): by the renderer setting
+/// (`native::frame::requested`), read at each race's start. `SR_S1_NATIVE` (tests) overrides it: `0` off (the
+/// hooks not even installed), anything else on; `SR_S1_NATIVE=fake` (diagnostics, for headless runs without a
+/// renderer): the game skips its sky and world as if the native view were drawn.
+fn native_override() -> Option<bool> {
+    static V: OnceLock<Option<bool>> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("SR_S1_NATIVE").ok().map(|v| v.trim() != "0"))
 }
 /// `SR_S1_DOTS=1` (diagnostics, STARTH, without the native view): the scene's vertices projected with the
 /// native view's camera drawn as dots over the game's own picture, to see that they sit on its world.
@@ -1500,17 +1503,29 @@ struct Native {
     history: std::collections::VecDeque<(u8, FrameState)>,
     tag: u8,
     tag_misses: u64,
+    /// The native view this race (the setting at its start) and the shown frame of the last world draw.
+    on: bool,
+    last_world: Option<u32>,
+    /// 60 fps: how far the frames on screen are behind the game's steps (seconds; the most seen, slowly
+    /// forgotten).
+    lag: f64,
 }
 
 #[derive(Clone, Debug)]
 struct FrameState {
     /// The moving objects (cars), placed as the frame was drawn.
     dynamics: Vec<Instance>,
+    /// The game object of each of `dynamics` (for the in-between frames: the same object's same mesh).
+    owners: Vec<u32>,
+    /// When the frame's world was drawn (the game's step).
+    at: std::time::Instant,
     /// Where in `dynamics` the painted parts (decals, in the game's order) start.
     painted: usize,
     /// The animation clock (`[12153c] & 3FFFh`).
     clock: u32,
     cam: [i32; 6],
+    /// An in-between frame's camera (fractional angles and position), in place of `cam` for the view.
+    cam_f: Option<[f64; 6]>,
     cy: f64,
     view_h: i32,
     ground: u8,
@@ -1634,6 +1649,23 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
         }
     }
     let Some(a) = addrs() else { return HookResult::Resume(tramp) };
+    // the renderer setting, read when a race starts (the first world draw after a gap: the menus between races)
+    let now = crate::vga::frames_shown();
+    let on = with_native(|n| {
+        if n.last_world.is_none_or(|l| now.wrapping_sub(l) > 30) {
+            n.on = native_override().unwrap_or_else(crate::native::frame::requested);
+            crate::info!("s1 native: race start, {}", if n.on { "Claude Renderer" } else { "original software renderer" });
+        }
+        n.last_world = Some(now);
+        if !n.on {
+            n.drawing = false;
+            n.frame = None;
+        }
+        n.on
+    });
+    if !on {
+        return HookResult::Resume(tramp);
+    }
     if std::env::var_os("SR_S1_SHADE_SCAN").is_some() {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 300 {
@@ -1682,9 +1714,12 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     let ready = with_native(|n| n.uploaded == Some(key) || ((native_fake() || dots_wanted()) && n.built.as_ref().is_some_and(|b| b.0 == key)));
     let state = (ready && mem::readable(cam, 0x18)).then(|| FrameState {
         dynamics: Vec::new(),
+        owners: Vec::new(),
+        at: STEP_AT.lock().unwrap().unwrap_or_else(std::time::Instant::now),
         painted: 0,
         clock: rd(m.img.link(0x12153c)) & 0x3fff,
         cam: [0, 1, 2, 3, 4, 5].map(|k| rd(cam + 4 * k) as i32),
+        cam_f: None,
         cy: rd(m.img.link(a.cy)) as i32 as f64,
         view_h: rd(m.img.link(a.view_h)) as i32,
         ground: rd(m.img.link(a.ground)) as u8,
@@ -1718,7 +1753,7 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
             let blk = |off: u32| (0..12u32).map(|k| rd(cb + off + 4 * k) as i32).collect::<Vec<i32>>();
             crate::info!("s1 camblock: cam {:?} inv {:?} fwd {:?}", fs.cam, blk(0x18), blk(0x48));
         }
-        let mut painted: Vec<(f64, f64, Instance)> = Vec::new();
+        let mut painted: Vec<(f64, f64, u32, Instance)> = Vec::new();
         with_native(|n| {
             let mut missing = 0;
             for k in 0..512u32 {
@@ -1779,12 +1814,13 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                                     crate::info!("s1 myorder: f {} o {o:#x} pd {pdp:#x} idx {} local {:?} origin {:?} basis {:?} centre {:?} cam {:?}", n.frames_drawn, order_index(local), local.map(|v| (v * 1.2).round() as i64), t.origin, t.basis, centre, cam_pos);
                                 }
                                 for mesh in part.visible(local) {
-                                    painted.push((od, pd, Instance { phase: ph, scroll, ..Instance::new(mesh, t) }));
+                                    painted.push((od, pd, o, Instance { phase: ph, scroll, ..Instance::new(mesh, t) }));
                                 }
                             }
                             None => {
                                 if let Some(mesh) = mesh {
                                     fs.dynamics.push(Instance { phase: ph, scroll, ..Instance::new(*mesh, t) });
+                                    fs.owners.push(o);
                                 }
                             }
                         }
@@ -1792,7 +1828,10 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
                     continue;
                 }
                 match n.model_mesh.get(rd(o) as usize) {
-                    Some(Some(mesh)) => fs.dynamics.push(Instance { phase: ph, scroll, ..Instance::new(*mesh, object_transform(o)) }),
+                    Some(Some(mesh)) => {
+                        fs.dynamics.push(Instance { phase: ph, scroll, ..Instance::new(*mesh, object_transform(o)) });
+                        fs.owners.push(o);
+                    }
                     _ => {
                         missing += 1;
                         if n.frames_drawn % 300 == 0 {
@@ -1812,7 +1851,8 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
         });
         painted.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)));
         fs.painted = fs.dynamics.len();
-        fs.dynamics.extend(painted.into_iter().map(|p| p.2));
+        fs.owners.extend(painted.iter().map(|p| p.2));
+        fs.dynamics.extend(painted.into_iter().map(|p| p.3));
         // (the dots' CPU pictures compare them with the game's own)
         if !dots_wanted() && std::env::var_os("SR_S1_ORDER_LOG").is_none() {
             f.eax = u32::MAX;
@@ -1956,6 +1996,11 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     let a = addrs()?;
     let mut g = NATIVE.lock().unwrap();
     let n = g.get_or_insert_with(Native::default);
+    // the original renderer this race: the game's own picture alone
+    if !n.on {
+        n.history.clear();
+        return None;
+    }
     if n.key.is_none() {
         for (c, k) in n.seen.iter_mut().zip(KEY_CANDIDATES) {
             *c += pixels.iter().filter(|&&i| i == k).count() as u64;
@@ -2048,6 +2093,27 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
             latest.unwrap_or_else(|| n.history.back().unwrap().1.clone())
         }
     };
+    // 60 fps: the world one game step late, between the frame before this picture's and its own, at the time
+    // the picture is expected on screen
+    let fs = if crate::interp::enabled() {
+        let ib = in_between(&n.history, tag, crate::vga::show_at(), &mut n.lag);
+        // (SR_S1_BLEND_LOG, test: how far between the steps the frames are drawn, every 600 frames)
+        if std::env::var_os("SR_S1_BLEND_LOG").is_some() {
+            static HIST: std::sync::Mutex<([u32; 6], u32)> = std::sync::Mutex::new(([0; 6], 0));
+            let mut h = HIST.lock().unwrap();
+            match &ib {
+                Some((_, t)) => h.0[((t * 5.0) as usize).min(5)] += 1,
+                None => h.1 += 1,
+            }
+            if h.0.iter().sum::<u32>() + h.1 >= 600 {
+                crate::info!("s1 blend: t in fifths {:?} (1.0: {}), not blended {}", &h.0[..5], h.0[5], h.1);
+                *h = ([0; 6], 0);
+            }
+        }
+        ib.map(|v| v.0).unwrap_or(fs)
+    } else {
+        fs
+    };
     if let Some(k) = n.key {
         pixels[0] = k;
     }
@@ -2088,6 +2154,131 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     n.key.map(|key| crate::vga::Layer { key, shades: if race_pal { n.shades } else { [(0, 0); 4] }, dim })
 }
 
+/// The frame shown at `at`: the game's world at `at` less the steady lag, between the two steps either side of
+/// that time (a and b; the step of the picture tagged `tag` at the latest), by the steps' times (the tick clock's).
+/// None: no frame before it, a gap (more than 0.1 s: a pause, the menus) or a camera
+/// cut (the views change). Blended: the camera (angles the short way round), its centre row and pitch, and each
+/// instance found in both frames (the same object's same mesh): position, and rotation as quaternions; the rest is
+/// b's.
+fn in_between(
+    history: &std::collections::VecDeque<(u8, FrameState)>,
+    tag: u8,
+    at: std::time::Instant,
+    lag: &mut f64,
+) -> Option<(FrameState, f64)> {
+    let last = history.iter().rposition(|h| h.0 == tag)?;
+    // the frames on screen trail the steps by a steady time: the most they have had to (the latest frame before
+    // the next step's picture), forgotten at about 20 ms a second
+    let newest = history[last].1.at;
+    let seen = at.saturating_duration_since(newest).as_secs_f64().min(0.1);
+    *lag = seen.max(*lag - 0.0003);
+    let w = at.checked_sub(std::time::Duration::from_secs_f64(*lag))?;
+    // the two steps either side of that time (this picture's step at the latest)
+    let mut i = last;
+    while i > 1 && history[i - 1].1.at > w {
+        i -= 1;
+    }
+    let (a, b) = (&history.get(i.checked_sub(1)?)?.1, &history[i].1);
+    let gap = b.at.checked_duration_since(a.at)?.as_secs_f64();
+    if !(0.001..=0.1).contains(&gap) {
+        return None;
+    }
+    let turn = |x: i32, y: i32| (y - x + 1024).rem_euclid(2048) - 1024;
+    let moved = (3..6).map(|k| (b.cam[k] as f64 - a.cam[k] as f64).powi(2)).sum::<f64>().sqrt();
+    if moved > 3000.0 || (0..3).any(|k| turn(a.cam[k], b.cam[k]).abs() > 160) {
+        return None;
+    }
+    let t = (w.saturating_duration_since(a.at).as_secs_f64() / gap).clamp(0.0, 1.0);
+    let mut f = b.clone();
+    let mut c = [0f64; 6];
+    for k in 0..3 {
+        c[k] = a.cam[k] as f64 + turn(a.cam[k], b.cam[k]) as f64 * t;
+        c[k + 3] = a.cam[k + 3] as f64 + (b.cam[k + 3] - a.cam[k + 3]) as f64 * t;
+    }
+    f.cam_f = Some(c);
+    // (the sky's scroll and the logs: the nearest whole angles)
+    f.cam = c.map(|v| v.round() as i32);
+    f.cy = a.cy + (b.cy - a.cy) * t;
+    f.pitch = (a.pitch as f64 + (b.pitch - a.pitch) as f64 * t).round() as i32;
+    let mut was: std::collections::HashMap<(u32, u32), Transform> = std::collections::HashMap::with_capacity(a.dynamics.len());
+    for (inst, &o) in a.dynamics.iter().zip(&a.owners) {
+        was.entry((o, inst.mesh)).or_insert(inst.transform);
+    }
+    for (inst, &o) in f.dynamics.iter_mut().zip(&b.owners) {
+        if let Some(p) = was.get(&(o, inst.mesh)) {
+            inst.transform = lerp_transform(p, &inst.transform, t);
+        }
+    }
+    Some((f, t))
+}
+
+/// Between two placements: the origin straight, the basis as a rotation (quaternions, the short way) when both
+/// are rotations, else element by element.
+fn lerp_transform(a: &Transform, b: &Transform, t: f64) -> Transform {
+    let origin = [0, 1, 2].map(|i| a.origin[i] + (b.origin[i] - a.origin[i]) * t);
+    let basis = match (quat_of(&a.basis), quat_of(&b.basis)) {
+        (Some(p), Some(mut q)) => {
+            if p.iter().zip(&q).map(|(x, y)| x * y).sum::<f64>() < 0.0 {
+                q = q.map(|v| -v);
+            }
+            let r: [f64; 4] = std::array::from_fn(|k| p[k] + (q[k] - p[k]) * t);
+            let len = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+            mat_of(r.map(|v| v / len))
+        }
+        _ => std::array::from_fn(|k| (a.basis[k] as f64 + (b.basis[k] as f64 - a.basis[k] as f64) * t) as f32),
+    };
+    Transform { basis, origin }
+}
+
+/// The unit quaternion (w, x, y, z) of a row-major rotation, None if `m` is not one.
+fn quat_of(m: &[f32; 9]) -> Option<[f64; 4]> {
+    let r = m.map(|v| v as f64);
+    for i in 0..3 {
+        for j in 0..3 {
+            let d = (0..3).map(|k| r[i * 3 + k] * r[j * 3 + k]).sum::<f64>();
+            if (d - if i == j { 1.0 } else { 0.0 }).abs() > 0.02 {
+                return None;
+            }
+        }
+    }
+    let det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+    if det < 0.0 {
+        return None;
+    }
+    let tr = r[0] + r[4] + r[8];
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [s / 4.0, (r[7] - r[5]) / s, (r[2] - r[6]) / s, (r[3] - r[1]) / s]
+    } else if r[0] > r[4] && r[0] > r[8] {
+        let s = (1.0 + r[0] - r[4] - r[8]).sqrt() * 2.0;
+        [(r[7] - r[5]) / s, s / 4.0, (r[1] + r[3]) / s, (r[2] + r[6]) / s]
+    } else if r[4] > r[8] {
+        let s = (1.0 + r[4] - r[0] - r[8]).sqrt() * 2.0;
+        [(r[2] - r[6]) / s, (r[1] + r[3]) / s, s / 4.0, (r[5] + r[7]) / s]
+    } else {
+        let s = (1.0 + r[8] - r[0] - r[4]).sqrt() * 2.0;
+        [(r[3] - r[1]) / s, (r[2] + r[6]) / s, (r[5] + r[7]) / s, s / 4.0]
+    };
+    Some(q)
+}
+
+/// The row-major rotation of a unit quaternion (w, x, y, z).
+fn mat_of(q: [f64; 4]) -> [f32; 9] {
+    let [w, x, y, z] = q;
+    [
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y - w * z),
+        2.0 * (x * z + w * y),
+        2.0 * (x * y + w * z),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y),
+        2.0 * (y * z + w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    ]
+    .map(|v| v as f32)
+}
+
 /// The view of a frame: the engine's camera (angles plus one unit, see `camera_view`), the eye `EYE` behind it,
 /// STARTH's projection; the sky as `83ca8` draws it.
 /// The eye of the engine's camera angles and position (as `frame_data`'s).
@@ -2099,7 +2290,7 @@ fn eye_of(cam: [i32; 6]) -> [f64; 3] {
 
 fn frame_data(a: &Addrs, fs: &FrameState, sky_tex: Option<u32>, dac: &[[u8; 3]; 256]) -> crate::native::scene::FrameData {
     use crate::native::scene::{Camera, FrameData, Projection, Sky, View};
-    let c = fs.cam.map(|v| v as f64);
+    let c = fs.cam_f.unwrap_or(fs.cam.map(|v| v as f64));
     let r = rotation([c[0] + 1.0, c[1] + 1.0, c[2] + 1.0]);
     let pos = [0, 1, 2].map(|i| c[3 + i] + EYE * r[i][2]);
     let mut rot = [0f32; 9];
@@ -2387,6 +2578,20 @@ fn dots(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
 
 /// `SR_S1_NATIVE=fake` (headless, no renderer): at each shown frame, which drawn frame the picture carries
 /// (by its tag), logged every 300 pictures.
+/// The native view is drawing the race (the world drawn in the last few frames): the 60 fps setting's
+/// in-between frames apply.
+/// The time of the game's next step (60 fps: the ticks it is given end then): its world's time.
+pub fn set_step_at(at: std::time::Instant) {
+    *STEP_AT.lock().unwrap() = Some(at);
+}
+
+static STEP_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub fn smooth_active() -> bool {
+    let now = crate::vga::frames_shown();
+    NATIVE.lock().unwrap().as_ref().is_some_and(|n| n.on && n.last_world.is_some_and(|l| now.wrapping_sub(l) <= 2))
+}
+
 pub fn fake_present() {
     if !native_fake() {
         return;

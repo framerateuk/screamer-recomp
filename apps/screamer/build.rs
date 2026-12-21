@@ -13,12 +13,7 @@ fn main() {
     // The program's icon (Explorer, the taskbar, the windows: `sr_render::window::set_icons`):
     // assets/icon.ico as icon group 1, in a resource file written here (no resource
     // compiler needed) and given to the linker.
-    // SR_ICON (a file in assets/) picks another, as the Screamer 2 build's screamer2.ico
-    println!("cargo:rerun-if-env-changed=SR_ICON");
-    // SR_GAME=screamer2: the Screamer 2 build (main.rs SCREAMER2: no Rally first-run window, names)
-    println!("cargo:rerun-if-env-changed=SR_GAME");
-    let name = std::env::var("SR_ICON").unwrap_or_else(|_| "icon.ico".into());
-    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(name);
+    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     println!("cargo:rerun-if-changed=build.rs");
     let bytes = std::fs::read(&ico).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
