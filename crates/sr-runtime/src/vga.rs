@@ -69,8 +69,11 @@ fn window() -> &'static mut [u8] {
     unsafe { mem::slice_mut(WINDOW, WINDOW_SIZE) }
 }
 
-/// Is the launcher's reservation of A0000h-BFFFFh present?
+/// Is the launcher's reservation of A0000h-BFFFFh present (or the area part of the program's image)?
 fn region_reserved() -> bool {
+    if mem::dos_areas_in_image() {
+        return true;
+    }
     use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery};
     let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe { VirtualQuery(REGION.0 as usize as *const _, &mut mbi, std::mem::size_of_val(&mbi)) } != 0;
@@ -83,9 +86,11 @@ pub fn init(m: &mut Machine) -> Result<(), String> {
     if !region_reserved() {
         return Err("video memory A0000h-BFFFFh is not reserved (start through the launcher): no picture".into());
     }
-    let p = unsafe { VirtualAlloc(WINDOW as usize as *const _, WINDOW_SIZE as usize, MEM_COMMIT, PAGE_READWRITE) };
-    if p.is_null() {
-        return Err(format!("cannot commit video memory: {}", std::io::Error::last_os_error()));
+    if !mem::dos_areas_in_image() {
+        let p = unsafe { VirtualAlloc(WINDOW as usize as *const _, WINDOW_SIZE as usize, MEM_COMMIT, PAGE_READWRITE) };
+        if p.is_null() {
+            return Err(format!("cannot commit video memory: {}", std::io::Error::last_os_error()));
+        }
     }
     ENABLED.store(true, Ordering::Relaxed);
     crate::info!("VGA: video memory at {WINDOW:#x}-{:#x} (plain memory, no traps)", WINDOW + WINDOW_SIZE);

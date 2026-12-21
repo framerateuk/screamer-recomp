@@ -21,6 +21,7 @@ mod crt_menu;
 mod display;
 mod firstrun;
 mod keyscript;
+mod dosmem;
 mod launcher;
 mod menu;
 mod settings;
@@ -386,6 +387,12 @@ fn note_alloc_failure(size: usize, align: usize) {
 }
 
 fn main() -> ExitCode {
+    // Screamer's timing (its frame timer, the menus' waits, 60 fps) is built on the cooperative timer: without it the
+    // game crawled under Wine (62 frames in 40 s) and crashed to the desktop on Windows. On always, not only by the Deck's launch options (still
+    // overridable for tests). Set before any thread starts, and inherited by the launcher's child process.
+    if std::env::var_os("SR_COOPERATIVE_TIMER").is_none() {
+        unsafe { std::env::set_var("SR_COOPERATIVE_TIMER", "1") };
+    }
     if let Some(code) = launcher::run_as_launcher() {
         return code;
     }
@@ -399,6 +406,8 @@ fn main() -> ExitCode {
     };
     let logs = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("logs"))).unwrap_or_else(|| "logs".into());
     log::init(&logs.join("runtime.log"), args.level);
+    // VGA memory and DOS memory at their true addresses, in the program's image (dosmem.rs)
+    dosmem::open();
     // no game named: Screamer beside the program, if it is there
     if args.folder.is_none() {
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();

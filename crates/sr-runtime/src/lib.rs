@@ -628,7 +628,12 @@ pub fn boot(mut cfg: Config) -> Result<u32, String> {
 
     if mem::lowmem::real_region_reserved() {
         m.lowmem.enable_real();
-        info!("conventional memory: real, linear {:#x}-{:#x}", mem::lowmem::REAL_BASE, mem::lowmem::REAL_END);
+        info!(
+            "conventional memory: real, linear {:#x}-{:#x}{}",
+            mem::lowmem::REAL_BASE,
+            mem::lowmem::REAL_END,
+            if mem::dos_areas_in_image() { " (in the program's image)" } else { "" }
+        );
     } else {
         warn!("conventional memory: virtual (start through the launcher for native-speed DOS memory)");
     }

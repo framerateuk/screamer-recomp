@@ -12,6 +12,9 @@ runtime, and the Claude Renderer draws its world from the game's own track data.
 > [!IMPORTANT]
 > No game files are included. You need your own copy of Screamer: the original CD.
 
+<p align="center"><img src="assets/screenshots/screamer-city-windows.jpg" alt="The red car on the city track's start straight, between tower blocks, on Windows at 3840 x 1600"></p>
+<p align="center"><sub>On Windows at 3840 x 1600 with the Claude Renderer.</sub></p>
+
 <table>
   <tr>
     <td width="50%"><img src="assets/screenshots/screamer-village-deck.jpg" alt="Chasing the pack past a village on the mountain track, on the Steam Deck"></td>
@@ -98,6 +101,10 @@ DOS/4GW, the timers, the HMI sound library and MSCDEX are reimplemented in Rust.
   program's own mixer) and the segment-register sites are Screamer's own.
 - **A VGA / VESA screen** (`crates/sr-runtime/src/vga.rs`) for a game that draws in software:
   video memory, banks and palette are shown through Direct3D 11.
+- **VGA and DOS memory at their true addresses** (`apps/screamer/src/dosmem.rs`): the game
+  writes its picture to A0000h and keeps DOS memory at C0000h-FFFFFh. Windows fills the bottom
+  megabyte of a new process before a launcher could reserve it, so the program is linked at
+  90000h with a block of padding first in its code, and that block becomes the two areas.
 - **The Claude Renderer for Screamer** (`crates/sr-runtime/src/profile/screamer_scene.rs`): the
   scene (models, 8-bit texture pages, the statics of every track cell) is read from the game's
   memory once a race. Each frame the game's camera goes to the renderer, which draws the world
