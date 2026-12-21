@@ -20,7 +20,7 @@ use crate::Machine;
 use crate::cpu::HookFrame;
 use crate::hooks::HookResult;
 use crate::mem;
-use crate::native::scene::{AnimSource, Cull, Instance, Layer, Material, Mesh, MeshRange, Mipmaps, SceneData, TexAnim, TexFormat, TexGen, TextureData, Transform, Vertex};
+use crate::native::scene::{AnimSource, Blend, BlendFactor, Cull, Instance, Layer, Material, Mesh, MeshRange, Mipmaps, SceneData, TexAnim, TexFormat, TexGen, TextureData, Transform, Vertex};
 use crate::native::transforms::{Affine, rotation};
 
 /// Link addresses and projection of one program (STARTH, or STARTL by `tools2/h2l.py`).
@@ -71,6 +71,9 @@ pub struct Addrs {
     /// The game's palette (768 bytes, 6-bit), which its fades scale into the DAC (`27f35`) and its shade
     /// tables are built from (`2a629`); 0 = none known (the DAC is used).
     pub palette: u32,
+    /// The selector of the light / shadow drawer's 64 KB blend table (type E0h polygons, `cd5e4`: each pixel
+    /// becomes fs:[texel << 8 | pixel]); 0 = none known.
+    pub blend_sel: u32,
 }
 
 pub const STARTH: Addrs = Addrs {
@@ -99,6 +102,7 @@ pub const STARTH: Addrs = Addrs {
     shade_tables: Some((0x25d1c, 0xccddc)),
     moving: 0x106350,
     palette: 0x10cf5c,
+    blend_sel: 0x1214a0,
 };
 
 pub const STARTL: Addrs = Addrs {
@@ -126,6 +130,7 @@ pub const STARTL: Addrs = Addrs {
     shade_tables: None,
     moving: 0,
     palette: 0,
+    blend_sel: 0,
     // half STARTH's, as the picture (not yet checked against STARTL's transform)
     focal: 128.0,
 };
@@ -452,6 +457,12 @@ pub fn build(m: &Machine) -> Option<Build> {
     }
     let started = std::time::Instant::now();
     let pal = palette_of(&game_palette(m, a));
+    let light = blend_rows(m, a, &pal);
+    if let (Some(l), Some(_)) = (&light, std::env::var_os("SR_S1_SHADOW_LOG")) {
+        for t in (0..0x50).step_by(4) {
+            crate::info!("s1 shadow: row {t:#04x} fitted: colour {:?} factor {}", l[t].0, l[t].1);
+        }
+    }
     let mut b = Build::default();
     let mut scene = SceneData::default();
     let sc = &mut scene;
@@ -501,9 +512,31 @@ pub fn build(m: &Machine) -> Option<Build> {
                 }
                 let _ = std::fs::write(std::path::Path::new(&dir).join(format!("t{ty:02x}_{w:05x}_f{fl:x}.ppm")), out);
             }
-            // shadows (type E0h: darken what is under them) are not drawn natively yet
+            // lights and shadows (type E0h: the pixel under each texel through the blend table's row for it)
             if ty & 0xf0 == 0xe0 {
-                return None;
+                if std::env::var_os("SR_S1_SHADOW_LOG").is_some() {
+                    let mut hist = [0u32; 256];
+                    for &i in &tex.pixels {
+                        hist[i as usize] += 1;
+                    }
+                    let used: Vec<(u8, u32)> = (0..=255u8).filter(|&i| hist[i as usize] > 0).map(|i| (i, hist[i as usize])).collect();
+                    crate::info!("s1 shadow: material {w:#x} type {ty:#x} {}x{} frames {} texels {used:?}", tex.width, tex.height, rd(mt + fl));
+                }
+                // the lights and shadows: each texel's row of the blend table as (colour, factor), drawn
+                // as out = colour + under x factor, in the painter's order with the cars
+                let rows = light.as_ref()?;
+                let mut px = Vec::with_capacity(tex.pixels.len() * 4);
+                for &i in &tex.pixels {
+                    let (c, k) = rows[i as usize];
+                    px.extend_from_slice(&[c[0], c[1], c[2], k]);
+                }
+                let ti = sc.textures.len() as u32;
+                sc.textures.push(TextureData { width: tex.width, height: tex.height, format: TexFormat::Rgba8, pixels: px, mipmaps: Mipmaps::None, key: None });
+                let blend = Blend { src: BlendFactor::One, dst: BlendFactor::SrcAlpha };
+                let mat = Material { layer: Layer::Decal { pull: CAR_PULL, stand: None }, ..Material::blended(Some(ti), blend) }.culled(Cull::CounterClockwise);
+                let mi = sc.materials.len() as u32;
+                sc.materials.push(mat);
+                return Some(mi);
             }
             let ti = sc.textures.len() as u32;
             sc.textures.push(tex);
@@ -1496,6 +1529,45 @@ fn track_key(m: &Machine, a: &Addrs) -> u64 {
     ((r as u64) << 40) ^ ((t as u64) << 20) ^ mt as u64
 }
 
+/// The light / shadow drawer's blend table as a premultiplied blend per texel value: each row t maps the pixel
+/// under it to fs:[t << 8 | pixel] (STARTH: rows 20h-2Fh darken in 16 steps to black, the shadows; 00h-1Fh
+/// lighten towards white and 30h-3Fh towards a tint, the lights). Fitted per row over the palette as
+/// out = under x alpha + colour; drawn with (ONE, SRC_ALPHA).
+fn blend_rows(m: &Machine, a: &Addrs, pal: &[u32; 256]) -> Option<Box<[([u8; 3], u8); 256]>> {
+    if a.blend_sel == 0 {
+        return None;
+    }
+    let sel = unsafe { mem::rd16(m.img.link(a.blend_sel)) };
+    let base = m.sel.get(sel)?.base;
+    if !mem::readable(base, 0x10000) {
+        return None;
+    }
+    let table = unsafe { mem::slice(base, 0x10000) };
+    let ch = |i: u8, c: usize| ((pal[i as usize] >> (16 - 8 * c)) & 0xff) as f64;
+    let mut out = Box::new([([0u8; 3], 255u8); 256]);
+    for t in 0..256usize {
+        let row = &table[t * 256..t * 256 + 256];
+        // one factor for the three channels, then each channel's added colour
+        let (mut sxy, mut sxx) = (0.0, 0.0);
+        for c in 0..3 {
+            let mx = (0..256).map(|i| ch(i as u8, c)).sum::<f64>() / 256.0;
+            let my = (0..256).map(|i| ch(row[i], c)).sum::<f64>() / 256.0;
+            for i in 0..256 {
+                let (x, y) = (ch(i as u8, c) - mx, ch(row[i], c) - my);
+                sxy += x * y;
+                sxx += x * x;
+            }
+        }
+        let k = if sxx > 0.0 { (sxy / sxx).clamp(0.0, 1.0) } else { 1.0 };
+        let add = [0, 1, 2].map(|c| {
+            let d = (0..256).map(|i| ch(row[i], c) - k * ch(i as u8, c)).sum::<f64>() / 256.0;
+            d.round().clamp(0.0, 255.0) as u8
+        });
+        out[t] = (add, (k * 255.0).round() as u8);
+    }
+    Some(out)
+}
+
 /// Whether `dac` is `src` faded: one non-decreasing curve takes every component of `src` to the DAC's (a
 /// scale or a subtraction, as fades do), never brighter.
 fn faded_from(dac: &[[u8; 3]; 256], src: &[[u8; 3]; 256]) -> bool {
@@ -1532,6 +1604,35 @@ fn palette_hash() -> u64 {
 /// The world draw's start: decide whether this frame's world is native, keep its camera; build the scene of a
 /// new track once its palette has settled (the race starts with a fade).
 fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
+    // SR_S1_SHADOW_LOG (diagnostics): once, the shadow drawer's blend table (`cdca9`: fs:[texel << 8 | pixel],
+    // fs from link 1214a0): each row that is not the identity, its mean brightness against the pixel's
+    if std::env::var_os("SR_S1_SHADOW_LOG").is_some() {
+        static ONCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 5 {
+            let sel = unsafe { mem::rd16(m.img.link(0x1214a0)) };
+            let pal = crate::vga::palette();
+            let lum = |i: u8| pal[i as usize].iter().map(|&v| (v & 63) as f64).sum::<f64>();
+            match m.sel.get(sel) {
+                Some(d) => {
+                    crate::info!("s1 shadow: blend table selector {sel:#x} base {:#x} limit {:#x}; shade tables at {:#x} {:#x}", d.base, d.limit, rd(m.img.link(0x25d1c)), rd(m.img.link(0xccddc)));
+                    for t in 0..256u32 {
+                        let row = d.base + t * 256;
+                        if !mem::readable(row, 256) {
+                            break;
+                        }
+                        let r = unsafe { mem::slice(row, 256) };
+                        let same = (0..256).filter(|&c| r[c] as usize == c).count();
+                        if same == 256 {
+                            continue;
+                        }
+                        let (a, b) = (0..256).filter(|&c| lum(c as u8) > 20.0).fold((0.0, 0.0), |(a, b), c| (a + lum(r[c]), b + lum(c as u8)));
+                        crate::info!("s1 shadow: row {t:#04x} at {row:#x}: {same} unchanged, brightness x{:.3}, first {:?}", if b > 0.0 { a / b } else { 0.0 }, &r[..16]);
+                    }
+                }
+                None => crate::warn!("s1 shadow: no descriptor for selector {sel:#x}"),
+            }
+        }
+    }
     let Some(a) = addrs() else { return HookResult::Resume(tramp) };
     if std::env::var_os("SR_S1_SHADE_SCAN").is_some() {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
