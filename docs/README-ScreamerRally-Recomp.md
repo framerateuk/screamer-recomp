@@ -1,6 +1,7 @@
-<p align="center">
-  <img src="../assets/logo.png" alt="Screamer Rally" width="520">
-</p>
+<!-- The upstream project's description, kept for its "How it works" and build notes (its pictures are not
+in this repository). -->
+
+<h1 align="center">Screamer Rally Recomp</h1>
 
 <h3 align="center">The 1997 arcade rally classic, running natively on Windows 10 and 11</h3>
 
@@ -32,19 +33,6 @@ rates, controllers with vibration, CRT shaders and an in-game settings menu.
 > [!IMPORTANT]
 > No game data is included. You need your own copy of the original game: an image of the
 > CD, or the DOS game installed on disk.
-
-## Screenshots
-
-<table>
-  <tr>
-    <td width="50%"><img src="../assets/screenshot1.png" alt="A snowy stage in 16:9 widescreen with the Claude Renderer"></td>
-    <td width="50%"><img src="../assets/screenshot2.png" alt="An autumn stage with CRT emulation and the rear-view mirror"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>16:9 widescreen with the Claude Renderer</sub></td>
-    <td align="center"><sub>CRT emulation, with the rear-view mirror</sub></td>
-  </tr>
-</table>
 
 ## Features
 

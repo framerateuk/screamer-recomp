@@ -1,76 +1,69 @@
-# Screamer 2 Recomp
+# Screamer Recomp
 
-**Screamer 2** (Milestone / Virgin Interactive, 1996) running natively on Windows 10 / 11 and
-on the Steam Deck: no DOSBox, no emulator. The game's own code runs directly on your processor,
-with a modern renderer, widescreen, 60 frames a second and controller support around it.
+**Screamer** (Graffiti / Virgin Interactive, 1995) running natively on Windows 10 / 11 and on the
+Steam Deck: no DOSBox, no emulator. The game's own code runs directly on your processor, with a
+modern renderer, widescreen, 60 frames a second and controller support around it.
 
 This is a fork of [ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp),
-which does the same for Screamer Rally (1997). The two games share most of their engine, so
-Screamer 2 runs on the same runtime through a map of where each part of the engine moved
-between the two programs.
+which does the same for Screamer Rally (1997). Screamer is the first game of the series. Its
+engine is older and differs from Rally's almost everywhere, so it has its own profile in the
+runtime, and the Claude Renderer draws its world from the game's own track data.
 
 > [!IMPORTANT]
-> No game files are included. You need your own copy of Screamer 2: the GOG release, or the
-> original CD.
-
-<p align="center">
-  <img src="assets/screenshots/screamer2-ultrawide.jpg" alt="Racing through the woods in 21:9 ultrawide with the Claude Renderer">
-</p>
+> No game files are included. You need your own copy of Screamer: the original CD.
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/screamer2-title.jpg" alt="The title screen's attract mode on the streets of the city track"></td>
-    <td width="50%"><img src="assets/screenshots/screamer2-race-deck.jpg" alt="A wet race on the Steam Deck, chasing the pack"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>The attract mode, widescreen on the Steam Deck</sub></td>
-    <td align="center"><sub>In the rain on the Steam Deck (16:10)</sub></td>
+    <td width="50%"><img src="assets/screenshots/screamer-village-deck.jpg" alt="Chasing the pack past a village on the mountain track, on the Steam Deck"></td>
+    <td width="50%"><img src="assets/screenshots/screamer-tunnel-deck.jpg" alt="Leaving a tunnel on the same track, a rival ahead"></td>
   </tr>
 </table>
-<p align="center"><sub>Above: 21:9 ultrawide on Windows. All with the Claude Renderer.</sub></p>
+<p align="center"><sub>On the Steam Deck (16:10) with the Claude Renderer.</sub></p>
 
 ## What you get
 
-- **The Claude Renderer**: Rally Recomp's modern Direct3D 11 renderer, with sharp
-  high-resolution 3D, the original's transparency and scenery, and a 300 % draw distance.
-- **Widescreen** that shows more at the sides (Hor+), at any aspect ratio.
-- **60 frames a second**: extra frames drawn between the game's 33 steps a second, for smooth
-  motion with unchanged physics.
-- **Controllers** (XInput, with vibration), keyboard, or both.
-- **The original look** if you want it: switch to the original Glide renderer in the settings
-  (F12). Bilinear filtering is on by default, as on a 3dfx Voodoo card.
+- **The Claude Renderer**: the world drawn in sharp, high-resolution 3D by a modern Direct3D 11
+  renderer, from the game's own models and textures. The cars and their shadows are drawn by it
+  too; the game's HUD and effects are laid over them as they were.
+- **Widescreen** that shows more at the sides (Hor+), at any aspect ratio. The HUD moves to the
+  edges of the screen.
+- **A longer draw distance**: the track and scenery are drawn more than twice as far as the
+  original's.
+- **60 frames a second**: extra frames drawn between the game's steps, for smooth motion with
+  unchanged physics.
+- **Controllers** (XInput), keyboard, or both.
+- **The original look** if you want it: switch the renderer to "Original (Software)" in the
+  settings (F12), the game's own drawing at 640 x 480, as in 1995.
 - The CD music, from your disc image.
 
 ## Setting up
 
-Download `Screamer2Recomp-<version>.zip` from the [Releases](../../releases) page. The same
+Download `ScreamerRecomp-<version>.zip` from the [Releases](../../releases) page. The same
 download works on Windows and on the Steam Deck.
 
-**If you have Screamer 2 from GOG:**
+1. Install Screamer from your CD, as in 1995 (for example in DOSBox). This makes a `SCREAMER`
+   folder with `SCREAMER.CFG`, `STARTH.EXE` and `CONFIG` in it.
+2. Unzip the download into a new folder.
+3. Copy the `SCREAMER` folder into it.
+4. Make an image of your Screamer CD (`.cue` and `.bin`, `.iso` or `.mds`) and put it in a
+   folder named `disc` beside the program. With a `.cue` / `.bin` image you get the CD music too.
+5. Run `ScreamerRecomp.exe`.
 
-1. Unzip the download into your Screamer 2 game folder (the one with `GAME.GOG` in it).
-2. Run `Screamer2Recomp.exe`.
+The folder then looks like this:
 
-**If you have the Screamer 2 CD:**
+```
+ScreamerRecomp.exe
+SCREAMER\      (the installed game)
+disc\          (your CD image, e.g. Screamer.cue and Screamer.bin)
+```
 
-1. Unzip the download into a new folder.
-2. Put an image of your Screamer 2 CD in the same folder: `.cue` and `.bin`, `.iso` or `.mds`.
-   With a `.cue` / `.bin` image you get the CD music too.
-3. Put an image of your **Screamer Rally** CD there as well. The game needs the 3dfx version of
-   Screamer 2, `S2_3DFX.EXE`, from Virgin's "Screamer 2 Patch for 3D Cards", which shipped on
-   the Screamer Rally CD. The program takes it from there by itself. If you already have the
-   file `S2_3DFX.EXE`, you can put that in the folder instead.
-4. Run `Screamer2Recomp.exe`.
-
-The first run finds everything by itself. If something is missing, a message says what.
+If something is missing, a message says what.
 
 ### Steam Deck
 
-1. Set up the folder as above, anywhere on the Deck (for example in `~/Games/Screamer2`). For
-   the GOG release, install the game with [Heroic](https://heroicgameslauncher.com/) or copy
-   its folder from a PC.
+1. Set up the folder as above, anywhere on the Deck (for example in `~/Games/Screamer`).
 2. In Desktop Mode, open Steam: *Games > Add a Non-Steam Game to My Library*, browse to
-   `Screamer2Recomp.exe` and add it.
+   `ScreamerRecomp.exe` and add it.
 3. In the shortcut's *Properties*:
    - *Compatibility*: force **Proton 11**.
    - *Launch options*: `PROTON_USE_WOW64=1 SR_COOPERATIVE_TIMER=1 %command%`
@@ -80,40 +73,43 @@ The first run finds everything by itself. If something is missing, a message say
 
 | | |
 |---|---|
-| **F12** (controller: Back / View) | settings: renderer, filtering, widescreen, controls, CRT shaders ... |
+| **F12** (controller: Back / View) | settings: renderer, filtering, widescreen, frame rate, controls, CRT shaders ... |
 | **Alt+Enter** | window / fullscreen |
 
-Settings are kept in `data\settings.ini` next to the program, saves and replays in `data\C\SR`.
-If the game does not start, `logs\runtime.log` says why.
+Settings are kept in `data\settings.ini` next to the program; the game's own settings, records
+and replays in `data\C\SR`. Your `SCREAMER` folder is never changed. If the game does not
+start, `logs\runtime.log` says why.
 
 ## Known limits
 
-- The visibility at the 300 % draw distance is much better than the original's but not
-  perfect: now and then a far building or a stretch of road ahead appears late.
-- Only the 3dfx program (`S2_3DFX.EXE`, the one on the Screamer Rally CD and in GOG's release)
-  is supported. The later static-linked `s23dfx.exe` is a different build.
+- The Claude Renderer is for the 640 x 480 program (`STARTH.EXE`), the one the program runs.
+- The game itself still leaves out cars that are very far away, although the Claude Renderer
+  draws the track further.
+- The intro's titles were drawn for 4:3 and stay in the middle of a wide screen.
 
 ## How it works
 
 Everything in the [upstream project's description](docs/README-ScreamerRally-Recomp.md#how-it-works)
 applies: the original 32-bit DOS program is loaded unchanged and runs on the CPU, while DOS,
-DOS/4GW, the timers, the HMI sound library, MSCDEX and the 3dfx Glide card are reimplemented in
-Rust. On top of that, for Screamer 2:
+DOS/4GW, the timers, the HMI sound library and MSCDEX are reimplemented in Rust. Screamer adds:
 
-- **An address map** (`crates/sr-runtime/src/profile/s2_3dfx_map.rs`) translates every
-  address the runtime knows in Screamer Rally's `STRT3FX.EXE` to Screamer 2's `S2_3DFX.EXE`.
-  It is made by `tools/screamer2/addrmap.py`, which compares the two programs with their
-  relocations masked out (so code that only moved compares equal), plus a few ranges checked
-  by hand. Hooks whose bytes are not found in Screamer 2 are skipped with a warning.
-- **A second polygon clipper** that Rally never runs but Screamer 2's 3D menu does: its 40
-  segment-register accesses are patched like the first clipper's.
-- **Per-texture colour keys**: Screamer 2's animated materials use a different transparent
-  colour in each frame.
-- **Finding the game**: GOG's folder (its `GAME.DAT` is a cue sheet), or the CD image alone,
-  which the game runs from as after a full installation; the 3dfx program is read from the
-  Screamer Rally CD image and checked by its SHA-256.
+- **Its own profile** (`crates/sr-runtime/src/profile/screamer.rs`): only the Watcom start-up and
+  the joystick routines match Rally's code; the frame timer, the sound (HMI SOS 3, on the
+  program's own mixer) and the segment-register sites are Screamer's own.
+- **A VGA / VESA screen** (`crates/sr-runtime/src/vga.rs`) for a game that draws in software:
+  video memory, banks and palette are shown through Direct3D 11.
+- **The Claude Renderer for Screamer** (`crates/sr-runtime/src/profile/screamer_scene.rs`): the
+  scene (models, 8-bit texture pages, the statics of every track cell) is read from the game's
+  memory once a race. Each frame the game's camera goes to the renderer, which draws the world
+  under the game's picture: the game fills a key colour where its world would be and draws its
+  effects and HUD as before. The cars are drawn by the renderer too, in the game's own part and
+  polygon order, with their shadows from the game's blend table.
+- **Widescreen HUD**: the game's 4:3 picture is split into its HUD elements, which are anchored
+  to the edges of the wider view.
+- **60 frames a second**: at every display refresh the world is drawn at its time on screen,
+  blended between the game's steps (camera and cars), a steady two steps behind.
 
-The changes to the runtime are in the commits after `26ef14a`.
+The changes for Screamer are in the commits from `c1f3922` on.
 
 ## Building from source
 
@@ -125,9 +121,9 @@ rustup target add i686-pc-windows-msvc
 cargo build --release -p screamer --no-default-features
 ```
 
-The program is `target\i686-pc-windows-msvc\release\ScreamerRecomp.exe`. There are no build
-switches: this repository builds Screamer only. On macOS or Linux,
-[cargo-xwin](https://github.com/rust-cross/cargo-xwin) builds the same with
+The program is `target\i686-pc-windows-msvc\release\ScreamerRecomp.exe`. This repository builds
+Screamer only. On macOS or Linux, [cargo-xwin](https://github.com/rust-cross/cargo-xwin) builds
+the same with
 `cargo xwin build --release --target i686-pc-windows-msvc -p screamer --no-default-features`.
 
 The CRT shader library (`crt-shaders.pak`) is the upstream release's; see the
@@ -136,19 +132,20 @@ The CRT shader library (`crt-shaders.pak`) is the upstream release's; see the
 ## Legal
 
 This project contains **no part of the original game**: no game data and no executables. It
-runs the copy you provide and never modifies it.
+runs the copy you provide and never modifies it. The program's icon is new artwork, not taken
+from the game.
 
-*Screamer 2* and *Screamer Rally* are © Milestone / Virgin Interactive; this project is not
-affiliated with or endorsed by them.
+*Screamer* is © Graffiti / Virgin Interactive; this project is not affiliated with or endorsed
+by them or their successors.
 
 The code is released under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
 
 ## Credits
 
-- **Milestone**, for the original game, and Virgin Interactive for the 3D card patch.
+- **Graffiti** (now Milestone), for the original game, and Virgin Interactive.
 - **Rick-Barber**, for [ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp),
   on which all of this runs.
 - **Cyberbonzo**, for the [Proton fixes](https://github.com/Cyberbonzo/ScreamerRally-Recomp)
   that make it run on the Steam Deck.
 - **mausimus**, for ShaderGlass, and the libretro shader authors (CRT emulation).
-- The Screamer 2 work was developed with [Claude Code](https://claude.com/claude-code).
+- The Screamer work was developed with [Claude Code](https://claude.com/claude-code).

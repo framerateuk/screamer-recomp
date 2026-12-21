@@ -263,7 +263,8 @@ mod tests {
 
     #[test]
     fn window_sizes_fit_and_include_the_current_one() {
-        let s = Settings::default();
+        // (Screamer's default is borderless: the sizes are offered in a window)
+        let s = Settings { window: WindowMode::Windowed, ..Settings::default() };
         let (labels, res, index, _) = resolution_item(&s, &monitor(), (1280, 960));
         assert_eq!(res[index], Res::Window(1280, 960));
         assert_eq!(labels[index], "1280 x 960 (4:3)");
