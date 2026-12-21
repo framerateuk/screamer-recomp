@@ -13,6 +13,7 @@
 //! selection. While it is open the Glide layer holds the game at a frame boundary (see
 //! `Backend::hold`), so the game is paused.
 
+use windows::core::Interface;
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -969,6 +970,12 @@ fn paint_label(text: &str, fg: Rgba) -> Canvas {
 /// Direct2D resources for drawing the overlay.
 pub struct Painter {
     d2d: ID2D1Factory,
+    /// The render target on the back buffer, kept between frames (the surface it was made on, by its address):
+    /// under Wine each new one compiles Direct2D's shaders again, about 60 ms. `forget` before the swap chain's
+    /// buffers change.
+    target: std::cell::RefCell<Option<(usize, ID2D1RenderTarget)>>,
+    /// Render targets made so far (the log).
+    made: std::cell::Cell<u32>,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -983,11 +990,17 @@ impl Painter {
     pub fn new() -> Result<Painter, String> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).map_err(|e| e.to_string())?;
-            Ok(Painter { d2d })
+            Ok(Painter { d2d, target: Default::default(), made: Default::default() })
         }
     }
 
     fn target(&self, surface: &IDXGISurface) -> Option<ID2D1RenderTarget> {
+        let key = surface.as_raw() as usize;
+        if let Some((k, rt)) = self.target.borrow().as_ref() {
+            if *k == key {
+                return Some(rt.clone());
+            }
+        }
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R8G8B8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -995,7 +1008,17 @@ impl Painter {
             dpiY: 96.0,
             ..Default::default()
         };
-        unsafe { self.d2d.CreateDxgiSurfaceRenderTarget(surface, &props).ok() }
+        let rt = unsafe { self.d2d.CreateDxgiSurfaceRenderTarget(surface, &props).ok() }?;
+        self.made.set(self.made.get() + 1);
+        sr_runtime::debug!("overlay: Direct2D render target {} made", self.made.get());
+        *self.target.borrow_mut() = Some((key, rt.clone()));
+        Some(rt)
+    }
+
+    /// Let go of the render target (and so of the back buffer): before the swap chain's buffers are resized or
+    /// the swap chain is made again.
+    pub fn forget(&self) {
+        self.target.borrow_mut().take();
     }
 
     /// Draw the menu (and/or the start-up hint) onto the swap chain's back buffer.

@@ -829,6 +829,9 @@ impl D3dBackend {
                 let size = (self.back_size.0.max(1), self.back_size.1.max(1));
                 // a window can have only one flip-model swap chain: release the old one
                 // before making the new one (and fall back to the old flags if that fails)
+                if let Some(p) = &self.painter {
+                    p.forget();
+                }
                 // SAFETY: self.swap is overwritten below before it is used again.
                 drop(std::ptr::read(&self.swap));
                 self.ctx.Flush();
@@ -899,6 +902,9 @@ impl D3dBackend {
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);
                 self.back = None;
+                if let Some(p) = &self.painter {
+                    p.forget();
+                }
                 self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swap_flags(self.tearing, self.latency_wait.is_some())).map_err(err)?;
                 let bb: ID3D11Texture2D = self.swap.GetBuffer(0).map_err(err)?;
                 let mut rtv = None;

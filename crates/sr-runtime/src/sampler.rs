@@ -36,6 +36,8 @@ pub fn start(thread: HANDLE) {
         // every 5 s, the hottest places of the last 5 s (a hang shows in the log even when the program is killed)
         let mut window: HashMap<u32, u32> = HashMap::new();
         let mut since = std::time::Instant::now();
+        // SR_SAMPLE_TOP: how many places each report lists (default 8)
+        let top_n: usize = std::env::var("SR_SAMPLE_TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         loop {
             if since.elapsed().as_secs() >= 5 {
                 let mut v: Vec<_> = window.drain().collect();
@@ -44,7 +46,7 @@ pub fn start(thread: HANDLE) {
                 let m = crate::machine();
                 let top: Vec<String> = v
                     .iter()
-                    .take(8)
+                    .take(top_n)
                     .map(|(a, c)| {
                         let at = match m.img.to_link(*a) {
                             Some(l) => format!("{l:#07x}"),
@@ -55,6 +57,22 @@ pub fn start(thread: HANDLE) {
                     })
                     .collect();
                 crate::info!("sampler, last 5 s ({total} samples): {}", top.join(", "));
+                // by module (the guest's code, the arena, each DLL): where a cost spread over many places goes
+                let mut by: HashMap<String, u32> = HashMap::new();
+                for (a, c) in &v {
+                    let name = if m.img.to_link(*a).is_some() {
+                        "guest".to_string()
+                    } else if m.arena.contains(*a) {
+                        "arena".to_string()
+                    } else {
+                        crate::trap::module_of(*a).split('+').next().unwrap_or("?").to_string()
+                    };
+                    *by.entry(name).or_default() += c;
+                }
+                let mut by: Vec<_> = by.into_iter().collect();
+                by.sort_by(|a, b| b.1.cmp(&a.1));
+                let by: Vec<String> = by.iter().take(10).map(|(n, c)| format!("{n} {}%", *c as u64 * 100 / total.max(1) as u64)).collect();
+                crate::info!("sampler, last 5 s, by module: {}", by.join(", "));
                 // the guest's own code apart (host waits and drivers hide it in the list above)
                 let guest: Vec<String> = v.iter().filter_map(|(a, c)| m.img.to_link(*a).map(|l| format!("{l:#07x} {c}"))).take(12).collect();
                 crate::info!("sampler, last 5 s, guest code (to frame {}): {}", crate::vga::frames_shown(), guest.join(", "));
