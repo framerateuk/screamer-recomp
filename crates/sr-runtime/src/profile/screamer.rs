@@ -92,6 +92,9 @@ fn install(m: &mut Machine, p: &Program) -> Result<(), String> {
     }
     m.install_observer("moving objects' cull: depth past the table", cull, far_depth)?;
 
+    // the controller's (and C's) next view
+    crate::camera::install(m, p.cstart == 1);
+
     // stage 4: the world as a native scene
     scene::install(m, p.cstart == 1)?;
 

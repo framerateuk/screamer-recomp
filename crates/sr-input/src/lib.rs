@@ -137,10 +137,8 @@ pub struct PadSettings {
     pub gear_down: Vec<Source>,
     /// Next race camera (sent as CAMERA_KEY).
     pub camera: Vec<Source>,
-    /// Rear-view mirror on / off (sent as MIRROR_KEY).
+    /// The game's M key (sent as MIRROR_KEY): the map's zoom in Screamer, the mirror in Screamer Rally.
     pub mirror: Vec<Source>,
-    /// Autopilot on / off (sent as AUTOPILOT_KEY).
-    pub autopilot: Vec<Source>,
     /// Vibration strength (`controls.vibration`).
     pub vibration: rumble::Level,
 }
@@ -161,7 +159,6 @@ impl Default for PadSettings {
             gear_down: vec![Source::Button(0x0100)],
             camera: vec![Source::Button(0x8000), Source::Button(0x0080)],
             mirror: vec![Source::Button(0x4000)],
-            autopilot: vec![Source::Button(0x0040)],
             vibration: rumble::Level::Medium,
         }
     }
@@ -301,8 +298,6 @@ pub const MENU_KEYS: &[(u16, u8, bool)] = &[
 pub const CAMERA_KEY: u8 = 0x7e;
 /// Pseudo scancode for the controller's mirror input (the application sends M).
 pub const MIRROR_KEY: u8 = 0x7d;
-/// Pseudo scancode for the controller's autopilot input.
-pub const AUTOPILOT_KEY: u8 = 0x7c;
 
 pub type JoystickSink = Box<dyn Fn(Joystick, bool) + Send>;
 pub type KeySink = Box<dyn Fn(u8) + Send>;
@@ -379,7 +374,6 @@ fn run(cfg: InputConfig, kb: Arc<KeyboardState>, joy: JoystickSink, keys: KeySin
     let mut menu_down = [false; 128];
     let mut camera_down = false;
     let mut mirror_down = false;
-    let mut autopilot_down = false;
     let mut last = None;
     let mut rumble = rumble::Output::new(cfg.rumble);
     loop {
@@ -429,11 +423,6 @@ fn run(cfg: InputConfig, kb: Arc<KeyboardState>, joy: JoystickSink, keys: KeySin
             keys(MIRROR_KEY);
         }
         mirror_down = mirror;
-        let autopilot = strongest(&p, &pad.autopilot, &pad) >= 0.5;
-        if autopilot && !autopilot_down {
-            keys(AUTOPILOT_KEY);
-        }
-        autopilot_down = autopilot;
         if cfg.menu_keys {
             for &(_, code, ext) in MENU_KEYS {
                 // several buttons may share a key: it is down while any of them is

@@ -9,7 +9,6 @@
 //! the single [`Machine`], which is only touched on that thread (from the trap handler and
 //! from hooks). Other host threads talk to it through explicit shared state.
 
-pub mod autopilot;
 pub mod camera;
 pub mod cdaudio;
 /// The race's condition (day, night, fog) on demand.
@@ -119,8 +118,6 @@ pub struct Machine {
     pub visibility: visibility::Visibility,
     /// The game's 2D pictures before the 480-line stretch (`ui2d`).
     pub ui2d: ui2d::Ui2d,
-    /// The AI drives the player's car (`autopilot`).
-    pub autopilot: autopilot::Autopilot,
     /// Controller vibration from the player's car (`rumble`).
     pub rumble: rumble::Rumble,
     /// Kinds of the 3D objects by instance (`depth`).
@@ -594,7 +591,6 @@ pub fn boot(mut cfg: Config) -> Result<u32, String> {
         lod: lod::Lod::default(),
         visibility: visibility::Visibility::default(),
         ui2d: ui2d::Ui2d::default(),
-        autopilot: autopilot::Autopilot::default(),
         rumble: rumble::Rumble::default(),
         kinds: depth::Kinds::default(),
         interp: interp::Interp::default(),

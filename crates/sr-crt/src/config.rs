@@ -82,7 +82,7 @@ pub const OUTPUT_SCALES: &[(f32, &str, &str)] = &[
 ];
 
 /// Keys that, held, show the game without the shader (ShaderGlass: Tab, which the game
-/// uses for the autopilot): scancode and name.
+/// may use): scancode and name.
 pub const HOLD_KEYS: &[(u8, &str)] = &[(0, "Off"), (0x57, "F11"), (0x46, "Scroll Lock"), (0x0e, "Backspace"), (0x29, "` (grave)")];
 
 /// Everything the player sets in the CRT tab.

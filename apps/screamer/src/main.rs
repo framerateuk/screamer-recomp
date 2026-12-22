@@ -32,6 +32,30 @@ pub fn log_info(s: &str) {
     log::write(Level::Info, format_args!("{s}"));
 }
 
+/// Next race view: the controller's camera input, or C on the keyboard (which still reaches the
+/// game: it types names). The game's own view keys F1-F4 are sent in turn. True: `sc` was the
+/// controller's, nothing for the game.
+fn next_view(sc: u8) -> bool {
+    if sc == sr_input::CAMERA_KEY || sc == 0x2e {
+        if let Some(f) = sr_runtime::camera::next_view_key() {
+            sr_runtime::events::push_scancode(f);
+            std::thread::spawn(move || {
+                // held until the view changes (the game copies its key table once per frame), 0.6 s
+                // at most
+                let start = std::time::Instant::now();
+                let mut changed = false;
+                while !changed && start.elapsed().as_millis() < 600 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    changed = sr_runtime::camera::next_view_key() != Some(f);
+                }
+                sr_runtime::events::push_scancode(f | 0x80);
+                log::write(Level::Debug, format_args!("next view: F{}, {} after {} ms", f - 0x3a, if changed { "changed" } else { "no change" }, start.elapsed().as_millis()));
+            });
+        }
+    }
+    sc & 0x7f == sr_input::CAMERA_KEY
+}
+
 /// The window mode used for `mode` this session: in the visibility editor exclusive
 /// fullscreen is borderless instead (an exclusive window is minimised when the editor's
 /// window takes the focus), and with a single monitor the game is windowed, so that the
@@ -479,7 +503,12 @@ fn main() -> ExitCode {
             sr_runtime::time::set_deterministic(true);
         }
         if let Some(script) = &args.keys {
-            if let Err(e) = keyscript::spawn(script, sr_runtime::events::push_scancode) {
+            let sink = |sc| {
+                if !next_view(sc) {
+                    sr_runtime::events::push_scancode(sc);
+                }
+            };
+            if let Err(e) = keyscript::spawn(script, sink) {
                 log::write(Level::Error, format_args!("--keys: {e}"));
                 return ExitCode::from(2);
             }
@@ -611,38 +640,10 @@ fn main() -> ExitCode {
             if taken {
                 return;
             }
-            // Next race camera: the controller's camera input, or C on the keyboard (which
-            // still reaches the game: it types names). The game's own view keys F1-F4 are
-            // sent in turn.
-            if sc == sr_input::CAMERA_KEY || sc == 0x2e {
-                if let Some(f) = sr_runtime::camera::next_view_key() {
-                    // held for a few frames: the game copies its key table once per frame
-                    sr_runtime::events::push_scancode(f);
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(80));
-                        sr_runtime::events::push_scancode(f | 0x80);
-                    });
-                }
-                if sc == sr_input::CAMERA_KEY {
-                    return;
-                }
-            }
-            // Tab or the controller's autopilot input: autopilot on / off (the game does not
-            // use Tab; not passed on). The overlay's item follows.
-            if sc == 0x0f || sc == sr_input::AUTOPILOT_KEY {
-                let on = sr_runtime::autopilot::toggle();
-                if let Some(item) = overlay.lock().unwrap().item_mut("autopilot") {
-                    if let sr_render::overlay::Value::Choice { index, .. } = &mut item.value {
-                        *index = on as usize;
-                    }
-                }
-                log::write(Level::Info, format_args!("autopilot {}", if on { "on" } else { "off" }));
+            if next_view(sc) {
                 return;
             }
-            if sc == 0x8f || sc == sr_input::AUTOPILOT_KEY | 0x80 {
-                return;
-            }
-            // the controller's mirror input: the game's M key, held for a few frames
+            // the controller's map zoom input (`mirror`, Screamer Rally's name): the game's M key, held for a few frames
             if sc == sr_input::MIRROR_KEY {
                 sr_runtime::events::push_scancode(0x32);
                 std::thread::spawn(|| {
@@ -651,7 +652,7 @@ fn main() -> ExitCode {
                 });
                 return;
             }
-            if sc == sr_input::CAMERA_KEY | 0x80 || sc == sr_input::MIRROR_KEY | 0x80 {
+            if sc == sr_input::MIRROR_KEY | 0x80 {
                 return;
             }
             if let Some(kb) = keyboard {

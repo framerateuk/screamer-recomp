@@ -402,7 +402,6 @@ fn rally_extras(m: &mut Machine) -> Result<(), String> {
     { let r = crate::native::transforms::install(m); m.soft("native::transforms::install", r)?; }
     { let r = crate::lod::install(m); m.soft("lod::install", r)?; }
     { let r = crate::conditions::install(m); m.soft("conditions::install", r)?; }
-    crate::camera::install(m);
     { let r = crate::visibility::install(m); m.soft("visibility::install", r)?; }
     // SR_DUMP_WORLD only (diagnostics)
     { let r = crate::native::world::install(m); m.soft("native::world::install", r)?; }
@@ -429,7 +428,6 @@ fn rally_extras(m: &mut Machine) -> Result<(), String> {
     // end of the race timer's tick wait (4f78e: call 504dc): the game starts its frame
     m.install_observer("frame start (interpolation)", 0x4f793, |m, _f, tramp| {
         m.interp.work_start = Some(std::time::Instant::now());
-        crate::autopilot::tick(m);
         crate::toolmode::race_frame(m);
         crate::conditions::race_frame(m);
         crate::interp::log_objects(m);

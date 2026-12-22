@@ -324,10 +324,8 @@ impl Settings {
              gear_down = {}\n\
              ; next race camera (the game's own views F1-F4 in turn; on the keyboard: C)\n\
              camera = {}\n\
-             ; rear-view mirror on / off (on the keyboard: M)\n\
+             ; map zoom, the next level (on the keyboard: M)\n\
              mirror = {}\n\
-             ; the game's AI drives your car (on the keyboard: Tab)\n\
-             autopilot = {}\n\
              ; dead zones in percent of travel\n\
              steer_dead_zone = {}\n\
              trigger_dead_zone = {}\n\
@@ -366,7 +364,6 @@ impl Settings {
             sources(&p.gear_down),
             sources(&p.camera),
             sources(&p.mirror),
-            sources(&p.autopilot),
             pct(p.steer_dead_zone),
             pct(p.trigger_dead_zone),
             pct(p.steer_sensitivity),
@@ -536,7 +533,9 @@ impl Settings {
                 }
                 .map(|x| s.conditions = x)
                 .is_some(),
-                "controller.steer" | "controller.accelerate" | "controller.brake" | "controller.gear_up" | "controller.gear_down" | "controller.camera" | "controller.mirror" | "controller.autopilot" => {
+                // Screamer Rally's, never Screamer's (0.1.1 and earlier wrote it)
+                "controller.autopilot" => true,
+                "controller.steer" | "controller.accelerate" | "controller.brake" | "controller.gear_up" | "controller.gear_down" | "controller.camera" | "controller.mirror" => {
                     match parse_sources(v) {
                         Ok(list) => {
                             let slot = match key.as_str() {
@@ -546,7 +545,6 @@ impl Settings {
                                 "controller.gear_up" => &mut p.gear_up,
                                 "controller.camera" => &mut p.camera,
                                 "controller.mirror" => &mut p.mirror,
-                                "controller.autopilot" => &mut p.autopilot,
                                 _ => &mut p.gear_down,
                             };
                             *slot = list;
@@ -746,6 +744,13 @@ mod tests {
         let (s, warn) = Settings::parse("[display]\nexclusive_resolution = huge\naspect = 5:4\n[graphics]\nrender_scale = 400\n");
         assert_eq!(warn.len(), 3, "{warn:?}");
         assert_eq!((s.exclusive_resolution, s.aspect, s.render_scale), (None, Aspect::Auto, 100));
+    }
+
+    #[test]
+    fn autopilot_dropped() {
+        let (s, warn) = Settings::parse("[controller]\nautopilot = LS\n");
+        assert!(warn.is_empty(), "{warn:?}");
+        assert!(!s.to_ini().contains("autopilot"));
     }
 
     #[test]

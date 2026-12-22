@@ -79,6 +79,8 @@ If something is missing, a message says what.
 |---|---|
 | **F12** (controller: Back / View) | settings: renderer, filtering, widescreen, frame rate, controls, CRT shaders ... |
 | **Alt+Enter** | window / fullscreen |
+| **C** (controller: Y, or the right stick click) | next view: bumper, cockpit, chase, far chase (**F1** to **F4** pick one) |
+| **M** (controller: X) | map zoom: steps through the map's zoom levels |
 
 Settings are kept in `data\settings.ini` next to the program; the game's own settings, records
 and replays in `data\C\SR`. Your `SCREAMER` folder is never changed. If the game does not
