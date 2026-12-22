@@ -34,7 +34,8 @@ runtime, and the Claude Renderer draws its world from the game's own track data.
   original's.
 - **60 frames a second**: extra frames drawn between the game's steps, for smooth motion with
   unchanged physics.
-- **Controllers** (XInput), keyboard, or both.
+- **Controllers** (XInput; see [Controllers](#controllers) for PlayStation and other pads),
+  keyboard, or both.
 - **The original look** if you want it: switch the renderer to "Original (Software)" in the
   settings (F12), the game's own drawing at 640 x 480, as in 1995.
 - The CD music, from your disc image.
@@ -82,6 +83,18 @@ If something is missing, a message says what.
 Settings are kept in `data\settings.ini` next to the program; the game's own settings, records
 and replays in `data\C\SR`. Your `SCREAMER` folder is never changed. If the game does not
 start, `logs\runtime.log` says why.
+
+### Controllers
+
+The game needs an **XInput** controller, such as an Xbox pad. PlayStation (DualShock 4, DualSense),
+Switch and other controllers that aren't XInput need one of these to appear as one:
+
+- **Steam Input:** add `ScreamerRecomp.exe` to Steam as a non-Steam game, turn on Steam Input for
+  your controller, and start the game from Steam.
+- **DS4Windows** for PlayStation controllers on Windows.
+
+Connect the controller before you start the game. On the Steam Deck the built-in controls work as
+they are.
 
 ## Known limits
 

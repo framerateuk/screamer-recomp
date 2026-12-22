@@ -121,13 +121,9 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                 top(choice(
                     "filter",
                     "Texture filtering",
-                    &["Sharp (nearest)", "Smooth (bilinear)", "As the game asks"],
-                    match s.filter {
-                        sr_render::Filter::Nearest => 0,
-                        sr_render::Filter::Bilinear => 1,
-                        sr_render::Filter::Game => 2,
-                    },
-                    "Nearest keeps the original texels crisp at any resolution.",
+                    &["Sharp (nearest)", "Smooth (bilinear)"],
+                    (s.filter == sr_render::Filter::Bilinear) as usize,
+                    "With the Claude Renderer. Nearest keeps the original texels crisp at any resolution.",
                 )),
                 section("Frame rate & VSync"),
                 top(choice(
@@ -135,7 +131,7 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     "Race frame rate",
                     &["Original (the game's steps)", "Interpolated (smooth)"],
                     s.interpolate as usize,
-                    "Extra frames between the game's steps, with the Claude Renderer (shown one step, about 20 ms, later).",
+                    "Extra frames between the game's steps, with the Claude Renderer (shown about two steps, 40 ms, later).",
                 )),
                 sub(choice("fps_cap", "Frame rate limit", FPS_CAP_NAMES, fps_cap_index(s.fps_cap), "With VSync off and interpolated frames. VSync on: one frame per display refresh.")),
                 top(choice("vsync", "VSync", ON_OFF, s.vsync as usize, "Off: no waiting for the display (may tear on screens without variable refresh).")),
@@ -184,7 +180,7 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     },
                     "Automatic: controller if one is connected at start. Applies after a restart.",
                 )),
-                top(choice("menu_buttons", "Controller menu buttons", ON_OFF, s.menu_buttons as usize, "D-pad = arrows, A = Enter, B / Start = Esc, Back = this menu.")),
+                top(choice("menu_buttons", "Controller menu buttons", ON_OFF, s.menu_buttons as usize, "D-pad = arrows, A = Enter, B / Start = Esc, Back = this menu. Applies after a restart.")),
                 section("Controller dead zones"),
                 top(number("steer_dead_zone", "Steering dead zone", pct(p.steer_dead_zone), (0, 50, 1), "%", "Stick travel ignored around the centre.")),
                 top(number("trigger_dead_zone", "Trigger dead zone", pct(p.trigger_dead_zone), (0, 50, 1), "%", "Trigger travel ignored at rest.")),
@@ -212,11 +208,20 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
 
 /// Dim the options that have no effect with the current values of the ones they depend on.
 fn update_inactive(menu: &mut Menu) {
-    // the limit paces interpolated frames only (`interp` and `native::menus` read it then)
-    let interpolated = index(menu, "frame_rate") == 1;
-    if let Some(i) = menu.item_mut("fps_cap") {
-        i.inactive = !interpolated;
+    // the game's own drawing has one size, no filtering and no frames in between
+    let native = index(menu, "renderer") == 1;
+    // the limit paces interpolated frames without VSync only (`live_fps_cap`)
+    let limited = native && index(menu, "frame_rate") == 1 && index(menu, "vsync") == 0;
+    for (id, active) in [("render_scale", native), ("filter", native), ("frame_rate", native), ("fps_cap", limited)] {
+        if let Some(i) = menu.item_mut(id) {
+            i.inactive = !active;
+        }
     }
+}
+
+/// The frame rate limit in effect: with VSync on none, a frame per display refresh.
+pub fn live_fps_cap(s: &Settings) -> u32 {
+    if s.vsync { 0 } else { s.fps_cap }
 }
 
 fn index(menu: &Menu, id: &str) -> usize {
@@ -270,12 +275,13 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             }
             "filter" => {
                 let i = index(menu, "filter");
-                s.filter = [sr_render::Filter::Nearest, sr_render::Filter::Bilinear, sr_render::Filter::Game][i.min(2)];
+                s.filter = [sr_render::Filter::Nearest, sr_render::Filter::Bilinear][i.min(1)];
                 ctx.live.filter.store(i as u8, Relaxed);
             }
             "vsync" => {
                 s.vsync = index(menu, "vsync") == 1;
                 ctx.live.vsync.store(s.vsync, Relaxed);
+                sr_runtime::interp::set_fps_cap(live_fps_cap(&s));
             }
             "frame_rate" => {
                 s.interpolate = index(menu, "frame_rate") == 1;
@@ -291,7 +297,7 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             }
             "fps_cap" => {
                 s.fps_cap = FPS_CAPS[index(menu, "fps_cap").min(FPS_CAPS.len() - 1)];
-                sr_runtime::interp::set_fps_cap(s.fps_cap);
+                sr_runtime::interp::set_fps_cap(live_fps_cap(&s));
             }
             "master" | "music" | "sfx" => {
                 s.master_volume = num(menu, "master") as f32 / 100.0;
@@ -354,6 +360,8 @@ mod tests {
             assert!(ids.contains(&id), "{id} missing");
         }
         assert_eq!(ids.len(), 22);
+        // Screamer has no 3dfx version: nothing to ask a card for
+        assert!(matches!(&m.item("filter").unwrap().value, Value::Choice { options, .. } if options.len() == 2));
         // every tab, every group open, without scrolling at 720p, 1080p and 2160p, 16:9 and 4:3
         for (w, h, scale) in [(1280, 720, 2), (960, 720, 2), (1920, 1080, 2), (1440, 1080, 2), (3840, 2160, 4), (2880, 2160, 4)] {
             let l = Layout::new(&m, w, h);
@@ -370,6 +378,20 @@ mod tests {
         let m = build(&s, &crt);
         assert!(m.item("fps_cap").unwrap().inactive);
         s.interpolate = true;
+        // VSync on: one frame per refresh, no limit
+        s.vsync = true;
+        assert!(build(&s, &crt).item("fps_cap").unwrap().inactive);
+        assert_eq!(live_fps_cap(&Settings { vsync: true, fps_cap: 120, ..s.clone() }), 0);
+        assert_eq!(live_fps_cap(&Settings { vsync: false, fps_cap: 120, ..s.clone() }), 120);
+        s.vsync = false;
+        // the game's own drawing: the Claude Renderer's options have no effect
+        for native in [false, true] {
+            s.native_renderer = native;
+            let m = build(&s, &crt);
+            for id in ["render_scale", "filter", "frame_rate", "fps_cap"] {
+                assert_eq!(m.item(id).unwrap().inactive, !native, "{id}");
+            }
+        }
         for a in [sr_render::Aspect::Auto, sr_render::Aspect::Wide16x9, sr_render::Aspect::Wide21x9, sr_render::Aspect::Wide32x9] {
             s.aspect = a;
             let m = build(&s, &crt);

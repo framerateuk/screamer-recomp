@@ -285,7 +285,7 @@ impl Settings {
              ; the 3D scene drawn at this percentage of the screen's resolution, 50 to 200 (100 = as is; below:\n\
              ; faster, softer; above: smoother edges). The HUD, the menus' pictures and text stay sharp\n\
              render_scale = {}\n\
-             ; texture filtering: nearest (sharp pixels, default), bilinear, game (what the game asks the 3dfx card for)\n\
+             ; texture filtering: nearest (sharp pixels) or bilinear (smooth, default); Claude Renderer\n\
              filter = {filter}\n\
              vsync = {}\n\
              ; races at more frames than the game's simulation steps: frames in between are drawn with\n\
@@ -466,7 +466,8 @@ impl Settings {
                 "graphics.filter" => match v.to_ascii_lowercase().as_str() {
                     "nearest" => Some(sr_render::Filter::Nearest),
                     "bilinear" => Some(sr_render::Filter::Bilinear),
-                    "game" => Some(sr_render::Filter::Game),
+                    // 0.1.0 offered it (Screamer Rally's: as the game asks the 3dfx card)
+                    "game" => Some(sr_render::Filter::Nearest),
                     _ => None,
                 }
                 .map(|f| s.filter = f)
@@ -745,6 +746,14 @@ mod tests {
         let (s, warn) = Settings::parse("[display]\nexclusive_resolution = huge\naspect = 5:4\n[graphics]\nrender_scale = 400\n");
         assert_eq!(warn.len(), 3, "{warn:?}");
         assert_eq!((s.exclusive_resolution, s.aspect, s.render_scale), (None, Aspect::Auto, 100));
+    }
+
+    #[test]
+    fn filter_setting() {
+        // 0.1.0 offered `game` (the 3dfx card's own choice): sharp pixels in Screamer
+        let (s, warn) = Settings::parse("[graphics]\nfilter = game\n");
+        assert!(warn.is_empty() && s.filter == sr_render::Filter::Nearest, "{warn:?}");
+        assert!(!s.to_ini().contains("3dfx"));
     }
 
     #[test]

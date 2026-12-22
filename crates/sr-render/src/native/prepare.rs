@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(full_chain(256, 256), 9);
         assert_eq!(full_chain(256, 64), 9);
         assert_eq!(full_chain(1, 1), 1);
-        let t = TextureData { width: 8, height: 2, format: TexFormat::Intensity8, pixels: vec![128; 16], mipmaps: Mipmaps::Generate };
+        let t = TextureData { width: 8, height: 2, format: TexFormat::Intensity8, pixels: vec![128; 16], mipmaps: Mipmaps::Generate, key: None };
         let levels = texture_levels(&t, None);
         let sizes: Vec<(u32, u32)> = levels.iter().map(|l| (l.0, l.1)).collect();
         assert_eq!(sizes, vec![(8, 2), (4, 1), (2, 1), (1, 1)]);
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn frames_of_other_sizes_are_resampled() {
-        let t = TextureData { width: 2, height: 1, format: TexFormat::Intensity8, pixels: vec![10, 200], mipmaps: Mipmaps::None };
+        let t = TextureData { width: 2, height: 1, format: TexFormat::Intensity8, pixels: vec![10, 200], mipmaps: Mipmaps::None, key: None };
         let l = texture_levels_as(&t, None, 4, 2, 3);
         assert_eq!(l.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>(), vec![(4, 2), (2, 1), (1, 1)]);
         let grey = |c: u32| c & 0xff;

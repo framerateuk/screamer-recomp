@@ -787,7 +787,7 @@ fn paint_menu(menu: &Menu, lay: &Layout) -> Canvas {
     c.fill(w - 1, 1, 1, h - 2, BORDER);
     let right = PAD + CONTENT_W;
     // title, and the key that opens the menu (or what was saved)
-    c.text(PAD, TITLE_Y, "SCREAMER RALLY SETTINGS", WHITE);
+    c.text(PAD, TITLE_Y, "SCREAMER SETTINGS", WHITE);
     if menu.status.is_empty() {
         c.text_right(right, TITLE_Y, "F12 / BACK", MUTED);
     } else {
@@ -1264,8 +1264,8 @@ mod tests {
 
     #[test]
     fn tab_titles_have_equal_gaps() {
-        // the six tabs' titles, as the app names them
-        let widths: Vec<i32> = ["Display", "Graphics", "Audio", "Controls", "Gameplay", "CRT"].iter().map(|t| font::width(t)).collect();
+        // the five tabs' titles, as the app names them
+        let widths: Vec<i32> = ["Display", "Graphics", "Audio", "Controls", "CRT"].iter().map(|t| font::width(t)).collect();
         let xs = tab_positions(&widths);
         let gaps: Vec<i32> = (1..xs.len()).map(|i| xs[i] - (xs[i - 1] + widths[i - 1])).collect();
         let (lo, hi) = (*gaps.iter().min().unwrap(), *gaps.iter().max().unwrap());

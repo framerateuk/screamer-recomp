@@ -678,6 +678,7 @@ fn main() -> ExitCode {
     sr_runtime::conditions::set(std::env::var("SR_CONDITION").ok().and_then(|v| v.parse().ok()).unwrap_or(settings.conditions));
     sr_runtime::lod::set_forced(std::env::var("SR_DETAIL").map(|v| v != "0").unwrap_or(settings.max_detail));
     sr_runtime::subpixel::set_enabled(std::env::var("SR_PRECISE").map(|v| v != "0").unwrap_or(settings.precise_geometry));
+    sr_runtime::interp::set_fps_cap(menu::live_fps_cap(&settings));
     // graphics.renderer (SR_NATIVE=1 / 0 overrides it; read at each race start)
     sr_runtime::native::frame::set_requested(session_native_renderer(settings.native_renderer));
     // graphics.camera_collision (SR_CAMERA_COLLISION=1 / 0 overrides it)
