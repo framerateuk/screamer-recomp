@@ -153,7 +153,7 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The world through the native renderer (the Claude Renderer): by the renderer setting
+/// The world through the native renderer (the Modern Renderer): by the renderer setting
 /// (`native::frame::requested`), read at each race's start. `SR_S1_NATIVE` (tests) overrides it: `0` off (the
 /// hooks not even installed), anything else on.
 fn native_override() -> Option<bool> {
@@ -1079,7 +1079,7 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     let on = with_native(|n| {
         if n.last_world.is_none_or(|l| now.wrapping_sub(l) > 30) {
             n.on = native_override().unwrap_or_else(crate::native::frame::requested);
-            crate::info!("s1 native: race start, {}", if n.on { "Claude Renderer" } else { "original software renderer" });
+            crate::info!("s1 native: race start, {}", if n.on { "Modern Renderer" } else { "original software renderer" });
         }
         n.last_world = Some(now);
         if !n.on {

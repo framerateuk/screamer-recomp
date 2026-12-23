@@ -7,13 +7,13 @@ modern renderer, widescreen, 60 frames a second and controller support around it
 This is a fork of [ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp),
 which does the same for Screamer Rally (1997). Screamer is the first game of the series. Its
 engine is older and differs from Rally's almost everywhere, so it has its own profile in the
-runtime, and the Claude Renderer draws its world from the game's own track data.
+runtime, and the Modern Renderer draws its world from the game's own track data.
 
 > [!IMPORTANT]
 > No game files are included. You need your own copy of Screamer: the original CD.
 
 <p align="center"><img src="assets/screenshots/screamer-city-windows.jpg" alt="The red car on the city track's start straight, between tower blocks, on Windows at 3840 x 1600"></p>
-<p align="center"><sub>On Windows at 3840 x 1600 with the Claude Renderer.</sub></p>
+<p align="center"><sub>On Windows at 3840 x 1600 with the Modern Renderer.</sub></p>
 
 <table>
   <tr>
@@ -21,11 +21,11 @@ runtime, and the Claude Renderer draws its world from the game's own track data.
     <td width="50%"><img src="assets/screenshots/screamer-tunnel-deck.jpg" alt="Leaving a tunnel on the same track, a rival ahead"></td>
   </tr>
 </table>
-<p align="center"><sub>On the Steam Deck (16:10) with the Claude Renderer.</sub></p>
+<p align="center"><sub>On the Steam Deck (16:10) with the Modern Renderer.</sub></p>
 
 ## What you get
 
-- **The Claude Renderer**: the world drawn in sharp, high-resolution 3D by a modern Direct3D 11
+- **The Modern Renderer**: the world drawn in sharp, high-resolution 3D by a modern Direct3D 11
   renderer, from the game's own models and textures. The cars and their shadows are drawn by it
   too; the game's HUD and effects are laid over them as they were.
 - **Widescreen** that shows more at the sides (Hor+), at any aspect ratio. The HUD moves to the
@@ -100,8 +100,8 @@ they are.
 
 ## Known limits
 
-- The Claude Renderer is for the 640 x 480 program (`STARTH.EXE`), the one the program runs.
-- The game itself still leaves out cars that are very far away, although the Claude Renderer
+- The Modern Renderer is for the 640 x 480 program (`STARTH.EXE`), the one the program runs.
+- The game itself still leaves out cars that are very far away, although the Modern Renderer
   draws the track further.
 - The intro's titles were drawn for 4:3 and stay in the middle of a wide screen.
 
@@ -120,7 +120,7 @@ DOS/4GW, the timers, the HMI sound library and MSCDEX are reimplemented in Rust.
   writes its picture to A0000h and keeps DOS memory at C0000h-FFFFFh. Windows fills the bottom
   megabyte of a new process before a launcher could reserve it, so the program is linked at
   90000h with a block of padding first in its code, and that block becomes the two areas.
-- **The Claude Renderer for Screamer** (`crates/sr-runtime/src/profile/screamer_scene.rs`): the
+- **The Modern Renderer for Screamer** (`crates/sr-runtime/src/profile/screamer_scene.rs`): the
   scene (models, 8-bit texture pages, the statics of every track cell) is read from the game's
   memory once a race. Each frame the game's camera goes to the renderer, which draws the world
   under the game's picture: the game fills a key colour where its world would be and draws its

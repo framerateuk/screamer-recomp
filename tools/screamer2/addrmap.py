@@ -126,7 +126,7 @@ MANUAL = [
     # the polygon set-ups of the plain textured mode, clipped (ca4a0) and not (ca670): the dispatch table's
     # mode 0 (types 00h-20h, 140h-150h); a byte the sweep misreads as an instruction (ca991) breaks the anchors.
     # Instruction-for-instruction the same code at +1A60h (the offset of the next range, ca7d8). Without it the
-    # Claude Renderer found no mode-0 material: no road, rock or car bodies (Deck, 18 Dec 2026).
+    # Modern Renderer found no mode-0 material: no road, rock or car bodies (Deck, 18 Dec 2026).
     # (from ca14e: also the projection centre's two `add eax, 13Fh` at ca2b2 / ca37d, for widescreen)
     (0xca14e, 0xca7d8, 0x1a60),
     # set_view (53300; widescreen hooks it): the anchors start at 5330a; the 82 instructions match at 54d2c

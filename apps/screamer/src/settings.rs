@@ -52,8 +52,8 @@ pub struct Settings {
     pub precise_geometry: bool,
     /// World visibility: 0 the game's lists, 1 extended.
     pub visibility: u8,
-    /// The world drawn by the Claude Renderer (the native renderer) instead of the game's own
-    /// software drawing (`graphics.renderer = claude`, the default; `original`: as in 1995).
+    /// The world drawn by the Modern Renderer (the native renderer) instead of the game's own
+    /// software drawing (`graphics.renderer = modern`, the default; `original`: as in 1995).
     pub native_renderer: bool,
     /// Native renderer: the chase cameras kept in front of walls (`graphics.camera_collision`,
     /// on by default; only the drawn camera changes).
@@ -285,7 +285,7 @@ impl Settings {
              ; the 3D scene drawn at this percentage of the screen's resolution, 50 to 200 (100 = as is; below:\n\
              ; faster, softer; above: smoother edges). The HUD, the menus' pictures and text stay sharp\n\
              render_scale = {}\n\
-             ; texture filtering: nearest (sharp pixels) or bilinear (smooth, default); Claude Renderer\n\
+             ; texture filtering: nearest (sharp pixels) or bilinear (smooth, default); Modern Renderer\n\
              filter = {filter}\n\
              vsync = {}\n\
              ; races at more frames than the game's simulation steps: frames in between are drawn with\n\
@@ -295,7 +295,7 @@ impl Settings {
              fps_cap = {}\n\
              ; frame rate counter in the bottom-left corner\n\
              show_fps = {}\n\
-             ; claude: the Claude Renderer draws the world from the game's data (default); original: the\n\
+             ; modern: the Modern Renderer draws the world from the game's data (default); original: the\n\
              ; game's own software drawing, as in 1995. Applies from the next race\n\
              renderer = {}\n\
              \n\
@@ -351,7 +351,7 @@ impl Settings {
             on_off(self.interpolate),
             self.fps_cap,
             on_off(self.show_fps),
-            if self.native_renderer { "claude" } else { "original" },
+            if self.native_renderer { "modern" } else { "original" },
             pct(self.master_volume),
             pct(self.music_volume),
             pct(self.sfx_volume),
@@ -496,7 +496,7 @@ impl Settings {
                 .is_some(),
                 "graphics.renderer" => match v.to_ascii_lowercase().as_str() {
                     "original" | "software" | "glide" => Some(false),
-                    "claude" | "native" => Some(true),
+                    "modern" | "claude" | "native" => Some(true),
                     _ => None,
                 }
                 .map(|b| s.native_renderer = b)
@@ -763,8 +763,9 @@ mod tests {
 
     #[test]
     fn renderer_switch() {
-        assert!(Settings::default().native_renderer, "the Claude Renderer is the default");
-        assert!(Settings::default().to_ini().contains("renderer = claude"));
+        assert!(Settings::default().native_renderer, "the Modern Renderer is the default");
+        assert!(Settings::default().to_ini().contains("renderer = modern"));
+        assert!(Settings::parse("[graphics]\nrenderer = claude\n").0.native_renderer, "the name of earlier versions");
         let (s, warn) = Settings::parse("[graphics]\nrenderer = original\n");
         assert!(!s.native_renderer && warn.is_empty());
         assert!(s.to_ini().contains("renderer = original"));

@@ -123,7 +123,7 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     "Texture filtering",
                     &["Sharp (nearest)", "Smooth (bilinear)"],
                     (s.filter == sr_render::Filter::Bilinear) as usize,
-                    "With the Claude Renderer. Nearest keeps the original texels crisp at any resolution.",
+                    "With the Modern Renderer. Nearest keeps the original texels crisp at any resolution.",
                 )),
                 section("Frame rate & VSync"),
                 top(choice(
@@ -131,7 +131,7 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                     "Race frame rate",
                     &["Original (the game's steps)", "Interpolated (smooth)"],
                     s.interpolate as usize,
-                    "Extra frames between the game's steps, with the Claude Renderer (shown about two steps, 40 ms, later).",
+                    "Extra frames between the game's steps, with the Modern Renderer (shown about two steps, 40 ms, later).",
                 )),
                 sub(choice("fps_cap", "Frame rate limit", FPS_CAP_NAMES, fps_cap_index(s.fps_cap), "With VSync off and interpolated frames. VSync on: one frame per display refresh.")),
                 top(choice("vsync", "VSync", ON_OFF, s.vsync as usize, "Off: no waiting for the display (may tear on screens without variable refresh).")),
@@ -140,9 +140,9 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
                 top(choice(
                     "renderer",
                     "Renderer",
-                    &["Original (Software)", "Claude Renderer"],
+                    &["Original (Software)", "Modern Renderer"],
                     s.native_renderer as usize,
-                    "Claude Renderer: the world drawn by a new renderer from the game's own data. Applies from the next race.",
+                    "Modern Renderer: the world drawn by a new renderer from the game's own data. Applies from the next race.",
                 )),
             ],
         },
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(live_fps_cap(&Settings { vsync: true, fps_cap: 120, ..s.clone() }), 0);
         assert_eq!(live_fps_cap(&Settings { vsync: false, fps_cap: 120, ..s.clone() }), 120);
         s.vsync = false;
-        // the game's own drawing: the Claude Renderer's options have no effect
+        // the game's own drawing: the Modern Renderer's options have no effect
         for native in [false, true] {
             s.native_renderer = native;
             let m = build(&s, &crt);
