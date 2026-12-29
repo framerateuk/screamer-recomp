@@ -379,7 +379,7 @@ pub mod sos3 {
         pub const CHANNEL: u32 = 0x10;
         pub const VOLUME: u32 = 0x14;
         pub const ID: u32 = 0x18;
-        pub const FLAGS: u32 = 0x28; // 40h: loop from LOOP_POINT
+        pub const FLAGS: u32 = 0x28; // 40h: loop from LOOP_POINT, 400h: played at its pitch
         pub const LOOP_POINT: u32 = 0x30; // bytes (= frames: 8-bit mono)
         pub const PITCH: u32 = 0x38; // 16.16, 0 = 1.0
         pub const PAN: u32 = 0x40;
@@ -395,6 +395,12 @@ pub mod sos3 {
     impl V3 {
         fn field(&self, off: u32) -> u32 {
             u32::from_le_bytes(self.record[off as usize..off as usize + 4].try_into().unwrap())
+        }
+
+        /// The pitch the voice plays at (16.16): the DOS drivers use it only for samples with the pitch flag
+        /// (400h: the engines) and play the others at 1.0, whatever has been set.
+        fn heard_pitch(&self) -> u32 {
+            if self.field(rec::FLAGS) & 0x400 != 0 { self.pitch } else { 0x10000 }
         }
     }
 
@@ -465,7 +471,7 @@ pub mod sos3 {
                     id: 0,
                     samples: pcm,
                     channels: 1,
-                    rate: rate(d, v.pitch),
+                    rate: rate(d, v.heard_pitch()),
                     pos: 0.0,
                     left: l,
                     right: r,
@@ -583,12 +589,12 @@ pub mod sos3 {
         let d = &mut m.digi;
         f.eax = 0;
         if is {
-            let r = rate(d, pitch);
             if let Some(v) = d.v3[h].as_mut() {
                 f.eax = std::mem::replace(&mut v.pitch, pitch);
-                if let Some(a) = &d.audio {
-                    a.update_voice(v.audio_id, |x| x.rate = r);
-                }
+            }
+            if let (Some(v), Some(a)) = (&d.v3[h], &d.audio) {
+                let r = rate(d, v.heard_pitch());
+                a.update_voice(v.audio_id, |x| x.rate = r);
             }
         }
         HookResult::Return(0)
@@ -675,5 +681,25 @@ pub mod sos3 {
         m.install_hook_arg("SOS3 set pan", a(0xc6920), P4, set_word, rec::PAN)?;
         m.install_hook("SOS3 master volume", a(0xc6c73), P5, set_master_volume)?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn voice(flags: u32, pitch: u32) -> V3 {
+            let mut record = [0u8; SIZE];
+            record[rec::FLAGS as usize..rec::FLAGS as usize + 4].copy_from_slice(&flags.to_le_bytes());
+            V3 { record, audio_id: 0, pitch }
+        }
+
+        /// The race's end: the game stops the engine but goes on setting its pitch, on the voice that the
+        /// announcer has taken over (issue #3). Only samples with the pitch flag (the engines) follow it.
+        #[test]
+        fn pitch_needs_the_flag() {
+            assert_eq!(voice(0x100, 0x4000).heard_pitch(), 0x10000, "a one-shot (announcer, crash)");
+            assert_eq!(voice(0x4500, 0x4000).heard_pitch(), 0x4000, "the player's engine");
+            assert_eq!(voice(0x4700, 0x18000).heard_pitch(), 0x18000, "an opponent's engine");
+        }
     }
 }
