@@ -162,6 +162,7 @@ pub(super) fn retrace_wait(m: &mut Machine, _f: &mut crate::cpu::HookFrame, _arg
     }
     crate::vga::RETRACE_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     crate::vga::frame();
+    super::screamer::hold(m);
     crate::stop_point(m);
     crate::hooks::HookResult::Return(0)
 }

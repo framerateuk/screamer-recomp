@@ -83,6 +83,10 @@ fn shared() -> Arc<Mutex<Shared>> {
 /// does not jump when it continues.
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 
+/// The settings are open (set by the application), for the games that hold themselves (Screamer:
+/// `profile::screamer::hold`).
+pub static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
 /// Hold interrupt delivery (ticks keep counting and are delivered afterwards): the runtime
 /// is running guest code of its own (an extra drawn frame).
 pub static DEFER: AtomicBool = AtomicBool::new(false);
@@ -361,13 +365,21 @@ fn guest_fpu_cw() -> u16 {
     cw
 }
 
+thread_local! {
+    /// When `cooperative_frame` last served the clock, and the ticks issued by then (guest thread).
+    static SERVED: std::cell::Cell<Option<(Instant, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 impl Scheduler {
+    /// The game stood still for `held`: `cooperative_frame` goes on as if that time had not passed.
+    pub fn skip_time(&self, held: Duration) {
+        SERVED.with(|l| l.set(l.get().map(|(at, ticks)| (at + held, ticks))));
+    }
+
     /// Some screens, including the original pause menu, keep swapping frames without
     /// entering the usual tick wait. Service the clock and keyboard there as well.
     pub fn cooperative_frame(&self) {
-        use std::cell::Cell;
-        thread_local! { static LAST: Cell<Option<(Instant, u64)>> = const { Cell::new(None) }; }
-        LAST.with(|last| {
+        SERVED.with(|last| {
             let now = Instant::now();
             let ticks = crate::time::virtual_ticks();
             let mut anchor = now;

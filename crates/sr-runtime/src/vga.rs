@@ -502,6 +502,31 @@ pub fn show_at() -> std::time::Instant {
     SHOW_AT.lock().unwrap().unwrap_or_else(std::time::Instant::now)
 }
 
+/// When the last frame shown was expected on screen, for `frame_again`.
+static LAST_SHOW: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static STANDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The frame being composed is the last one again (`frame_again`).
+pub fn standing_still() -> bool {
+    STANDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The game stands still (the settings are open): show the last frame again, the same moment, composed anew (a
+/// changed graphics option shows on it at once). Not one of the game's frames (`frames_shown`). Guest thread only.
+pub fn frame_again() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut guard = PRESENTER.lock().unwrap();
+    let Some(p) = guard.as_mut() else { return };
+    *SHOW_AT.lock().unwrap() = *LAST_SHOW.lock().unwrap();
+    STANDING.store(true, Relaxed);
+    let picture = compose(p, false);
+    STANDING.store(false, Relaxed);
+    *SHOW_AT.lock().unwrap() = None;
+    if let (Some(_), Some(b)) = (picture, p.backend.as_mut()) {
+        b.swap(1);
+    }
+}
+
 /// The game finished a frame (its frame wait): show the picture. Guest thread only.
 pub fn frame() {
     frame_until(None);
@@ -548,6 +573,7 @@ pub fn frame_until(next: Option<std::time::Instant>) {
         }
         let t0 = Instant::now();
         *SHOW_AT.lock().unwrap() = Some(at);
+        *LAST_SHOW.lock().unwrap() = Some(at);
         let Some((w, h, pal)) = compose(p, !shown) else { break };
         let took = t0.elapsed().as_secs_f64();
         p.draw_avg = if p.draw_avg == 0.0 { took } else { p.draw_avg * 0.9 + took * 0.1 };

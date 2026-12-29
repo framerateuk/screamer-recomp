@@ -198,6 +198,7 @@ fn pause_menu(m: &mut Machine, _: &mut HookFrame, tramp: u32) -> HookResult {
             s.cooperative_frame();
         }
         crate::vga::frame();
+        hold(m);
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
     crate::stop_point(m);
@@ -248,6 +249,8 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
             // its work: as long as the last), each in-between frame of the view where it will be when shown
             let work = WORK.with(|w| w.get());
             crate::vga::frame_until(Some(clock.max(now) + work));
+            let clock = clock + hold(m);
+            CLOCK.with(|c| c.set(Some(clock)));
             let now = Instant::now();
             if clock > now {
                 std::thread::sleep(clock - now);
@@ -261,8 +264,45 @@ fn frame_timer(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
         }
     }
     crate::vga::frame();
+    let held = hold(m);
+    CLOCK.with(|c| c.set(c.get().map(|t| t + held)));
     crate::stop_point(m);
     HookResult::Resume(tramp)
+}
+
+/// While the settings are open the game stands still at the frame just shown: no ticks, no sound, the same moment
+/// shown again (as RAC Rally). Its clocks go on where they stopped. The time it stood.
+pub(super) fn hold(m: &Machine) -> std::time::Duration {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+    let open = || crate::events::MENU_OPEN.load(Relaxed);
+    if !open() {
+        return Duration::ZERO;
+    }
+    let start = Instant::now();
+    crate::info!("game paused (settings) at tick {}", crate::time::virtual_ticks());
+    crate::events::PAUSED.store(true, Relaxed);
+    if let Some(a) = &m.audio {
+        a.set_paused(true);
+    }
+    while open() {
+        let t = Instant::now();
+        crate::vga::frame_again();
+        crate::stop_point(m);
+        // (the display does not wait with VSync off)
+        std::thread::sleep(Duration::from_millis(8).saturating_sub(t.elapsed()));
+    }
+    if let Some(a) = &m.audio {
+        a.set_paused(false);
+    }
+    crate::events::PAUSED.store(false, Relaxed);
+    let held = start.elapsed();
+    if let Some(s) = m.sched.as_ref() {
+        s.skip_time(held);
+    }
+    scene::skip_time(held);
+    crate::info!("game resumed after {:.1} s at tick {}", held.as_secs_f32(), crate::time::virtual_ticks());
+    held
 }
 
 /// `elapsed(then, now)`: the original's arithmetic, after serving the timer.

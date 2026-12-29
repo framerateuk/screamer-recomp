@@ -1439,7 +1439,11 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     // 60 fps: the world one game step late, between the frame before this picture's and its own, at the time
     // the picture is expected on screen
     let fs = if crate::interp::enabled() {
-        in_between(&n.history, tag, crate::vga::show_at(), &mut n.lag).unwrap_or(fs)
+        // (the same moment again while the game stands still: the lag as it was)
+        let mut lag = n.lag;
+        let shown = in_between(&n.history, tag, crate::vga::show_at(), &mut lag, crate::vga::standing_still()).unwrap_or(fs);
+        n.lag = lag;
+        shown
     } else {
         fs
     };
@@ -1469,13 +1473,16 @@ fn in_between(
     tag: u8,
     at: std::time::Instant,
     lag: &mut f64,
+    still: bool,
 ) -> Option<FrameState> {
     let last = history.iter().rposition(|h| h.0 == tag)?;
     // the frames on screen trail the steps by a steady time: the most they have had to (the latest frame before
     // the next step's picture), forgotten at about 20 ms a second
     let newest = history[last].1.at;
     let seen = at.saturating_duration_since(newest).as_secs_f64().min(0.1);
-    *lag = seen.max(*lag - 0.0003);
+    if !still {
+        *lag = seen.max(*lag - 0.0003);
+    }
     let w = at.checked_sub(std::time::Duration::from_secs_f64(*lag))?;
     // the two steps either side of that time (this picture's step at the latest)
     let mut i = last;
@@ -1659,6 +1666,18 @@ fn poly_types(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     HookResult::Resume(tramp)
 }
 
+/// The game stood still for `held`: its last steps as if that time had not passed, so that the in-between frames
+/// go on from the same moment.
+pub fn skip_time(held: std::time::Duration) {
+    with_native(|n| move_steps(&mut n.history, held));
+}
+
+fn move_steps(history: &mut std::collections::VecDeque<(u8, FrameState)>, held: std::time::Duration) {
+    for (_, f) in history.iter_mut() {
+        f.at += held;
+    }
+}
+
 /// The time of the game's next step (60 fps: the ticks it is given end then): its world's time.
 pub fn set_step_at(at: std::time::Instant) {
     *STEP_AT.lock().unwrap() = Some(at);
@@ -1671,4 +1690,36 @@ static STEP_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex:
 pub fn smooth_active() -> bool {
     let now = crate::vga::frames_shown();
     NATIVE.lock().unwrap().as_ref().is_some_and(|n| n.on && n.last_world.is_some_and(|l| now.wrapping_sub(l) <= 2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn step(tag: u8, at: Instant, x: i32) -> (u8, FrameState) {
+        let cam = [0, 0, 0, x, 0, 0];
+        (tag, FrameState { dynamics: Vec::new(), owners: Vec::new(), at, painted: 0, clock: 0, cam, cam_f: None, cy: 0.0, view_h: 0, ground: 0, pitch: 0 })
+    }
+
+    /// The settings open for 5 s: the same view all the time, however often it is drawn, and on from there.
+    #[test]
+    fn in_between_frames_stand_still_with_the_game() {
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        let mut h: std::collections::VecDeque<_> = [step(1, t, 0), step(2, t + ms(40), 400)].into();
+        let x = |h: &_, at, lag: &mut f64, still| in_between(h, 2, at, lag, still).map(|f| f.cam_f.unwrap()[3]);
+        let mut lag = 0.040;
+        let shown = x(&h, t + ms(60), &mut lag, false).unwrap();
+        assert!((150.0..250.0).contains(&shown), "half way: {shown}");
+        for _ in 0..300 {
+            assert_eq!(x(&h, t + ms(60), &mut lag, true), Some(shown));
+        }
+        let held = ms(5000);
+        move_steps(&mut h, held);
+        // the next step, on the game's clock moved on by the same time, and a frame 10 ms after the last
+        h.push_back(step(3, t + held + ms(80), 800));
+        let next = in_between(&h, 3, t + held + ms(80), &mut lag, false).unwrap().cam_f.unwrap()[3];
+        assert!((shown..shown + 250.0).contains(&next), "on from {shown}: {next}");
+    }
 }

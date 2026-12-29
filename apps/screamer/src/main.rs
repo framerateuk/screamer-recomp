@@ -631,6 +631,7 @@ fn main() -> ExitCode {
                         crt_menu::closed(ctx, &mut m);
                     }
                 }
+                sr_runtime::events::MENU_OPEN.store(m.open, std::sync::atomic::Ordering::Relaxed);
                 (taken, !was_open && m.open)
             };
             let keyboard = keyboard_cell.get();
