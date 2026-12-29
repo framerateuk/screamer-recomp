@@ -77,7 +77,7 @@ If something is missing, a message says what.
 
 | | |
 |---|---|
-| **F12** (controller: Back / View) | settings: renderer, filtering, widescreen, frame rate, controls, CRT shaders ... |
+| **F12** (controller: Back / View) | settings: renderer, filtering, widescreen, frame rate, controls, CRT shaders ... The game pauses while they are open. |
 | **Alt+Enter** | window / fullscreen |
 | **C** (controller: Y, or the right stick click) | next view: bumper, cockpit, chase, far chase (**F1** to **F4** pick one) |
 | **M** (controller: X) | map zoom: steps through the map's zoom levels |
