@@ -379,7 +379,7 @@ pub mod sos3 {
         pub const CHANNEL: u32 = 0x10;
         pub const VOLUME: u32 = 0x14;
         pub const ID: u32 = 0x18;
-        pub const FLAGS: u32 = 0x28; // 40h: loop from LOOP_POINT, 400h: played at its pitch
+        pub const FLAGS: u32 = 0x28; // 40h: loop from LOOP_POINT, 400h: played at its pitch, 4000h: loops
         pub const LOOP_POINT: u32 = 0x30; // bytes (= frames: 8-bit mono)
         pub const PITCH: u32 = 0x38; // 16.16, 0 = 1.0
         pub const PAN: u32 = 0x40;
@@ -401,6 +401,12 @@ pub mod sos3 {
         /// (400h: the engines) and play the others at 1.0, whatever has been set.
         fn heard_pitch(&self) -> u32 {
             if self.field(rec::FLAGS) & 0x400 != 0 { self.pitch } else { 0x10000 }
+        }
+
+        /// Whether the voice plays on until it is stopped: the engines (-1), and the skid (200 loops of its second
+        /// half, about 54 s: longer than any slide, so its count is not kept).
+        fn loops(&self) -> bool {
+            self.field(rec::FLAGS) & 0x4000 != 0 && self.field(rec::LOOPS) != 0
         }
     }
 
@@ -447,7 +453,6 @@ pub mod sos3 {
         });
         let data = linear(m, v.field(rec::DATA), v.field(rec::DATA + 4) & 0xffff);
         let size = v.field(rec::SIZE);
-        let loops = v.field(rec::LOOPS);
         let d = &mut m.digi;
         d.starts += 1;
         if d.logged < 48 {
@@ -475,8 +480,8 @@ pub mod sos3 {
                     pos: 0.0,
                     left: l,
                     right: r,
-                    looping: loops == u32::MAX,
-                    // flag 40h: loop from the loop point (+30h); the game's records loop whole
+                    looping: v.loops(),
+                    // flag 40h: loop from the loop point (+30h) to the end: the skid; the others loop whole
                     loop_start: if v.field(rec::FLAGS) & 0x40 != 0 { v.field(rec::LOOP_POINT) } else { 0 },
                 });
             }
@@ -700,6 +705,19 @@ pub mod sos3 {
             assert_eq!(voice(0x100, 0x4000).heard_pitch(), 0x10000, "a one-shot (announcer, crash)");
             assert_eq!(voice(0x4500, 0x4000).heard_pitch(), 0x4000, "the player's engine");
             assert_eq!(voice(0x4700, 0x18000).heard_pitch(), 0x18000, "an opponent's engine");
+        }
+
+        /// The skid is started once, at a slide's start, and stopped at its end: 200 loops, not endless ones.
+        #[test]
+        fn the_skid_loops() {
+            let looped = |flags: u32, loops: u32| {
+                let mut v = voice(flags, 0x10000);
+                v.record[rec::LOOPS as usize..rec::LOOPS as usize + 4].copy_from_slice(&loops.to_le_bytes());
+                v.loops()
+            };
+            assert!(looped(0x4140, 200), "the skid");
+            assert!(looped(0x4500, u32::MAX), "the player's engine");
+            assert!(!looped(0x100, 0), "a one-shot");
         }
     }
 }
