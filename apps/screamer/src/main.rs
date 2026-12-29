@@ -310,14 +310,22 @@ fn prepare_screamer1(sr: &Path, game: &Path, controller: bool) -> Result<sr_inpu
         Ok(b) if b.len() == 144 => b,
         _ => return Err("CONFIG\\SETUP.CFG: not Screamer's (144 bytes)".into()),
     };
+    screamer1_sound(&mut s);
+    std::fs::write(&setup, &s).map_err(|e| e.to_string())?;
+    log::write(Level::Info, format_args!("Screamer (1995): {} written, digital device {:#x}", setup.display(), u32::from_le_bytes(s[0..4].try_into().unwrap())));
+    Ok(keys)
+}
+
+/// The sound cards in Screamer's `SETUP.CFG` record, whatever its SETUP program was told.
+fn screamer1_sound(s: &mut [u8]) {
     // the digital device: a Sound Blaster 16 (E016h, the CD installer's choice) for the native mixer (the runtime
     // replaces the HMI digital library); earlier builds wrote 0 here (no sound effects)
     if u32::from_le_bytes(s[0..4].try_into().unwrap()) == 0 {
         s[0..4].copy_from_slice(&0xe016u32.to_le_bytes());
     }
-    std::fs::write(&setup, &s).map_err(|e| e.to_string())?;
-    log::write(Level::Info, format_args!("Screamer (1995): {} written, digital device {:#x}", setup.display(), u32::from_le_bytes(s[0..4].try_into().unwrap())));
-    Ok(keys)
+    // the music device: none = the CD (SETUP's default). With a MIDI card here (A001h, ...) the game turns its CD
+    // music off and starts HMI's MIDI driver, which cannot run: a crash at the start (link e66c9, issue #4)
+    s[0x18..0x1c].fill(0);
 }
 
 /// Player 1's controls in `CONFIG\CONTROLS.CFG`, as `DRV\ST.EXE` would write them: the
@@ -806,5 +814,34 @@ fn main() -> ExitCode {
             log::flush();
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screamer1_sound;
+
+    fn field(s: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(s[at..at + 4].try_into().unwrap())
+    }
+
+    /// SETUP's "Music card" set to a MIDI device (issue #4): the game must still get CD music.
+    #[test]
+    fn screamer1_music_card_is_the_cd() {
+        let mut s = vec![0u8; 144];
+        s[0..4].copy_from_slice(&0xe016u32.to_le_bytes());
+        s[0x18..0x1c].copy_from_slice(&0xa001u32.to_le_bytes());
+        s[0x40] = 9;
+        screamer1_sound(&mut s);
+        assert_eq!(field(&s, 0x18), 0);
+        assert_eq!(field(&s, 0), 0xe016);
+        assert_eq!(s[0x40], 9, "the rest of the record is kept");
+    }
+
+    #[test]
+    fn screamer1_without_a_sound_card_gets_one() {
+        let mut s = vec![0u8; 144];
+        screamer1_sound(&mut s);
+        assert_eq!(field(&s, 0), 0xe016);
     }
 }
