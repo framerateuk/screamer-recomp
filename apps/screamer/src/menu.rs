@@ -210,18 +210,13 @@ pub fn build(s: &Settings, crt: &sr_crt::SharedCrt) -> Menu {
 fn update_inactive(menu: &mut Menu) {
     // the game's own drawing has one size, no filtering and no frames in between
     let native = index(menu, "renderer") == 1;
-    // the limit paces interpolated frames without VSync only (`live_fps_cap`)
+    // the limit paces interpolated frames without VSync only (`sr_runtime::interp::fps_cap`)
     let limited = native && index(menu, "frame_rate") == 1 && index(menu, "vsync") == 0;
     for (id, active) in [("render_scale", native), ("filter", native), ("frame_rate", native), ("fps_cap", limited)] {
         if let Some(i) = menu.item_mut(id) {
             i.inactive = !active;
         }
     }
-}
-
-/// The frame rate limit in effect: with VSync on none, a frame per display refresh.
-pub fn live_fps_cap(s: &Settings) -> u32 {
-    if s.vsync { 0 } else { s.fps_cap }
 }
 
 fn index(menu: &Menu, id: &str) -> usize {
@@ -258,7 +253,7 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             }
             "mode" => {
                 s.window = [sr_render::window::WindowMode::Windowed, sr_render::window::WindowMode::Borderless, sr_render::window::WindowMode::Exclusive][index(menu, "mode").min(2)];
-                sr_render::window::set_mode(ctx.hwnd, crate::session_window_mode(s.window));
+                sr_render::window::set_mode(ctx.hwnd, s.window);
                 display = true;
             }
             "resolution" => {
@@ -281,7 +276,7 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             "vsync" => {
                 s.vsync = index(menu, "vsync") == 1;
                 ctx.live.vsync.store(s.vsync, Relaxed);
-                sr_runtime::interp::set_fps_cap(live_fps_cap(&s));
+                sr_runtime::interp::set_vsync(s.vsync);
             }
             "frame_rate" => {
                 s.interpolate = index(menu, "frame_rate") == 1;
@@ -289,7 +284,7 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             }
             "renderer" => {
                 s.native_renderer = index(menu, "renderer") == 1;
-                sr_runtime::native::frame::set_requested(crate::session_native_renderer(s.native_renderer));
+                sr_runtime::profile::set_modern_renderer(s.native_renderer);
             }
             "show_fps" => {
                 s.show_fps = index(menu, "show_fps") == 1;
@@ -297,7 +292,7 @@ pub fn apply(ctx: &Context, menu: &mut Menu) {
             }
             "fps_cap" => {
                 s.fps_cap = FPS_CAPS[index(menu, "fps_cap").min(FPS_CAPS.len() - 1)];
-                sr_runtime::interp::set_fps_cap(live_fps_cap(&s));
+                sr_runtime::interp::set_fps_cap(s.fps_cap);
             }
             "master" | "music" | "sfx" => {
                 s.master_volume = num(menu, "master") as f32 / 100.0;
@@ -360,8 +355,6 @@ mod tests {
             assert!(ids.contains(&id), "{id} missing");
         }
         assert_eq!(ids.len(), 22);
-        // Screamer has no 3dfx version: nothing to ask a card for
-        assert!(matches!(&m.item("filter").unwrap().value, Value::Choice { options, .. } if options.len() == 2));
         // every tab, every group open, without scrolling at 720p, 1080p and 2160p, 16:9 and 4:3
         for (w, h, scale) in [(1280, 720, 2), (960, 720, 2), (1920, 1080, 2), (1440, 1080, 2), (3840, 2160, 4), (2880, 2160, 4)] {
             let l = Layout::new(&m, w, h);
@@ -381,8 +374,6 @@ mod tests {
         // VSync on: one frame per refresh, no limit
         s.vsync = true;
         assert!(build(&s, &crt).item("fps_cap").unwrap().inactive);
-        assert_eq!(live_fps_cap(&Settings { vsync: true, fps_cap: 120, ..s.clone() }), 0);
-        assert_eq!(live_fps_cap(&Settings { vsync: false, fps_cap: 120, ..s.clone() }), 120);
         s.vsync = false;
         // the game's own drawing: the Modern Renderer's options have no effect
         for native in [false, true] {

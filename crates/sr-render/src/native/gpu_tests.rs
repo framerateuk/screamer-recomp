@@ -1,11 +1,10 @@
 //! GPU tests of the native renderer: the real shaders on a Direct3D 11 device (WARP, the
 //! software rasteriser, so the results do not depend on the machine's GPU; the shared
 //! formulas also on the hardware device when there is one), read back and compared with the
-//! CPU references in `prepare.rs` and with the Glide path's own vertex shader
-//! (`voodoo.hlsl`) for the shared depth buffer.
+//! CPU references in `prepare.rs`.
 
 use super::prepare::{self, GpuVertex};
-use super::renderer::{DEPTH_SCALE, NativeRenderer, SHADER, Target, as_bytes, compile_source, immutable_buffer};
+use super::renderer::{NativeRenderer, SHADER, Target, as_bytes, compile_source, immutable_buffer};
 use super::scene::*;
 use crate::Filter;
 use windows::Win32::Foundation::HMODULE;
@@ -157,147 +156,6 @@ fn solid(w: u32, h: u32, c: [u8; 4]) -> TextureData {
     TextureData { width: w, height: h, format: TexFormat::Rgba8, pixels: c.iter().copied().cycle().take((w * h * 4) as usize).collect(), mipmaps: Mipmaps::None, key: None }
 }
 
-// ---- depth: the native world and the Glide path share one depth buffer ----
-
-/// The Glide path's vertex (`sr_runtime::glide::state::Vertex`, the backend's input layout).
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct GlideVertex {
-    x: f32,
-    y: f32,
-    ooz: f32,
-    oow: f32,
-    rgba: [f32; 4],
-    stw: [f32; 3],
-}
-
-/// The backend's `StateCb` (`d3d.rs`), the fields the vertex shader reads.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct StateCb {
-    cc: [u32; 4],
-    ac: [u32; 4],
-    tc: [u32; 4],
-    flags: [u32; 4],
-    constant: [f32; 4],
-    fog_color: [f32; 4],
-    chroma: [f32; 4],
-    tex_range: [f32; 4],
-    screen: [f32; 4],
-    fog_table: [[f32; 4]; 16],
-    grow: [f32; 4],
-}
-
-/// The Glide path's pipeline for a car's opaque polygons in a race: `voodoo.hlsl`'s own
-/// vertex shader with the constants `d3d.rs` sets for forced depth (`tex_range.z =
-/// DEPTH_SCALE`, `screen.z = 1`: w-buffer), the `ForcedDepth::Opaque` depth-stencil state
-/// (GREATER_EQUAL, depth and stencil written) and `depth_raster(false, true)` (constant bias
-/// 64, no depth clip). The pixel shader only paints a colour.
-struct GlidePath {
-    vs: ID3D11VertexShader,
-    ps: ID3D11PixelShader,
-    layout: ID3D11InputLayout,
-    cb: ID3D11Buffer,
-    ds: ID3D11DepthStencilState,
-    rs: ID3D11RasterizerState,
-}
-
-impl GlidePath {
-    /// `bias`: the rasterizer's constant depth bias (the backend's 64 for opaque polygons;
-    /// 0 to compare the depth values alone).
-    fn new(h: &Harness, bias: i32) -> GlidePath {
-        let src = include_str!("../voodoo.hlsl");
-        let vs_code = compile_source(src, s!("vs_main"), s!("vs_5_0")).unwrap();
-        let ps_code = compile_source("float4 ps(float4 p : SV_Position) : SV_Target { return float4(1, 0, 0, 1); }", s!("ps"), s!("ps_5_0")).unwrap();
-        unsafe {
-            let (mut vs, mut ps) = (None, None);
-            h.device.CreateVertexShader(&vs_code, None, Some(&mut vs)).unwrap();
-            h.device.CreatePixelShader(&ps_code, None, Some(&mut ps)).unwrap();
-            let el = |name: windows::core::PCSTR, fmt: DXGI_FORMAT, off: u32| D3D11_INPUT_ELEMENT_DESC {
-                SemanticName: name,
-                SemanticIndex: 0,
-                Format: fmt,
-                InputSlot: 0,
-                AlignedByteOffset: off,
-                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                InstanceDataStepRate: 0,
-            };
-            // as d3d.rs
-            let elements = [
-                el(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, 0),
-                el(s!("OOZ"), DXGI_FORMAT_R32_FLOAT, 8),
-                el(s!("OOW"), DXGI_FORMAT_R32_FLOAT, 12),
-                el(s!("COLOR"), DXGI_FORMAT_R32G32B32A32_FLOAT, 16),
-                el(s!("TEXCOORD"), DXGI_FORMAT_R32G32B32_FLOAT, 32),
-            ];
-            let mut layout = None;
-            h.device.CreateInputLayout(&elements, &vs_code, Some(&mut layout)).unwrap();
-            let cbv = StateCb { tex_range: [256.0, 256.0, DEPTH_SCALE, 0.0], screen: [2.0 / 640.0, -2.0 / 480.0, 1.0, 0.0], ..Default::default() };
-            let cb = immutable_buffer(&h.device, as_bytes(&[cbv]), D3D11_BIND_CONSTANT_BUFFER, 0).unwrap();
-            let op = D3D11_DEPTH_STENCILOP_DESC { StencilFailOp: D3D11_STENCIL_OP_KEEP, StencilDepthFailOp: D3D11_STENCIL_OP_KEEP, StencilPassOp: D3D11_STENCIL_OP_REPLACE, StencilFunc: D3D11_COMPARISON_ALWAYS };
-            let dsd = D3D11_DEPTH_STENCIL_DESC {
-                DepthEnable: true.into(),
-                DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ALL,
-                DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
-                StencilEnable: true.into(),
-                StencilReadMask: 0xff,
-                StencilWriteMask: 0xff,
-                FrontFace: op,
-                BackFace: op,
-            };
-            let mut ds = None;
-            h.device.CreateDepthStencilState(&dsd, Some(&mut ds)).unwrap();
-            let rd = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: false.into(), ScissorEnable: true.into(), DepthBias: bias, ..Default::default() };
-            let mut rs = None;
-            h.device.CreateRasterizerState(&rd, Some(&mut rs)).unwrap();
-            GlidePath { vs: vs.unwrap(), ps: ps.unwrap(), layout: layout.unwrap(), cb, ds: ds.unwrap(), rs: rs.unwrap() }
-        }
-    }
-
-    /// Draw triangles given in view space (x right, y down, z = the game's w) as the game
-    /// hands them to Glide: projected with the view's projection, `oow = 1 / w`; stencil
-    /// reference `part` (a car part id).
-    fn draw(&self, h: &Harness, proj: &Projection, tris: &[[f32; 3]], part: u32) {
-        let verts: Vec<GlideVertex> = tris
-            .iter()
-            .map(|p| {
-                let s = proj.project(*p).unwrap();
-                GlideVertex { x: s[0], y: s[1], ooz: 0.0, oow: 1.0 / p[2], rgba: [255.0; 4], stw: [0.0, 0.0, 1.0 / p[2]] }
-            })
-            .collect();
-        let vb = immutable_buffer(&h.device, as_bytes(&verts), D3D11_BIND_VERTEX_BUFFER, 0).unwrap();
-        unsafe {
-            let ctx = &h.ctx;
-            ctx.OMSetRenderTargets(Some(&[Some(h.rtv.clone())]), &h.dsv);
-            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: h.w as f32, Height: h.h as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
-            ctx.RSSetScissorRects(Some(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: h.w as i32, bottom: h.h as i32 }]));
-            ctx.IASetInputLayout(&self.layout);
-            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            let stride = std::mem::size_of::<GlideVertex>() as u32;
-            let offset = 0u32;
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(vb)), Some(&stride), Some(&offset));
-            ctx.VSSetShader(&self.vs, None);
-            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
-            ctx.GSSetShader(None, None);
-            ctx.PSSetShader(&self.ps, None);
-            ctx.OMSetBlendState(None, None, 0xffff_ffff);
-            ctx.OMSetDepthStencilState(&self.ds, part);
-            ctx.RSSetState(&self.rs);
-            ctx.Draw(verts.len() as u32, 0);
-        }
-    }
-}
-
-/// A rectangle in view space at depth z (two triangles).
-fn rect(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> Vec<[f32; 3]> {
-    vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y0, z], [x1, y1, z], [x0, y1, z]]
-}
-
-/// A floor (view y = `y`) from depth z0 to z1, x from -x to x.
-fn floor(x: f32, y: f32, z0: f32, z1: f32) -> Vec<[f32; 3]> {
-    vec![[-x, y, z0], [x, y, z0], [x, y, z1], [-x, y, z0], [x, y, z1], [-x, y, z1]]
-}
-
 /// The same triangles as a native static mesh (view space = world space here).
 fn native_mesh(tris: &[[f32; 3]], material: u32) -> Mesh {
     Mesh {
@@ -307,107 +165,6 @@ fn native_mesh(tris: &[[f32; 3]], material: u32) -> Mesh {
     }
 }
 
-fn ulps(a: f32, b: f32) -> u32 {
-    (a.to_bits() as i64 - b.to_bits() as i64).unsigned_abs() as u32
-}
-
-#[test]
-fn glide_and_native_depth_agree() {
-    let h = Harness::new(320, 240);
-    let unbiased = GlidePath::new(&h, 0);
-    let biased = GlidePath::new(&h, 1 << 6);
-    let proj = camera().proj;
-    let frame = FrameData { views: vec![view()], ..Default::default() };
-    // walls facing the camera at several depths (the whole screen); floors whose depth
-    // varies across them: one with its corners on the screen, one reaching far outside it
-    // (corners at +-48000 game pixels, clipped by the rasterisers)
-    let shapes: Vec<(&str, Vec<[f32; 3]>, u32)> = vec![
-        ("wall 300", rect(-600.0, -500.0, 600.0, 500.0, 300.0), 2),
-        ("wall 1000", rect(-2000.0, -1600.0, 2000.0, 1600.0, 1000.0), 2),
-        ("wall 40000", rect(-80000.0, -60000.0, 80000.0, 60000.0, 40000.0), 2),
-        ("floor on screen", floor(1000.0, 150.0, 1000.0, 20000.0), 16),
-        ("floor beyond the screen", floor(30000.0, 150.0, 200.0, 20000.0), 16),
-    ];
-    for (name, tris, tolerance) in &shapes {
-        let scene = SceneData { materials: vec![Material::flat()], meshes: vec![native_mesh(tris, 0)], statics: vec![Instance::new(0, Transform::IDENTITY)], ..Default::default() };
-        h.clear([0.0; 4]);
-        h.native(&scene, &frame, 0.0);
-        let native = h.depths();
-        h.clear([0.0; 4]);
-        unbiased.draw(&h, &proj, tris, 0x81);
-        let gl = h.depths();
-        h.clear([0.0; 4]);
-        biased.draw(&h, &proj, tris, 0x81);
-        let gb = h.depths();
-        let (mut covered, mut one_only, mut worst, mut worst_rel, mut bias_ulps) = (0, 0, 0u32, 0f64, (u32::MAX, 0u32));
-        for i in 0..native.len() {
-            let (n, g, b) = (native[i].0, gl[i].0, gb[i].0);
-            if n == 0.0 || g == 0.0 {
-                // edge pixels may be covered by one rasteriser only
-                one_only += (n == 0.0) as usize ^ (g == 0.0) as usize;
-                continue;
-            }
-            covered += 1;
-            let d = ulps(n, g);
-            worst = worst.max(d);
-            worst_rel = worst_rel.max(((n - g) / g).abs() as f64);
-            assert!(d <= *tolerance, "{name}: pixel {i}: native {n} glide {g} ({d} ulps)");
-            let bu = ulps(b, g);
-            bias_ulps = (bias_ulps.0.min(bu), bias_ulps.1.max(bu));
-            assert!(b > g, "{name}: the Glide path's bias pulls nearer");
-        }
-        assert!(covered > 1000, "{name}: {covered} pixels");
-        assert!(one_only < h.w as usize * 2, "{name}: {one_only} pixels covered by one path only");
-        // the value itself: DEPTH_SCALE / z
-        if let Some(z) = name.strip_prefix("wall ").and_then(|z| z.parse::<f32>().ok()) {
-            let c = native[(h.h / 2 * h.w + h.w / 2) as usize].0;
-            assert!(ulps(c, DEPTH_SCALE / z) <= 1, "{name}: {c} vs {}", DEPTH_SCALE / z);
-        }
-        eprintln!(
-            "depth {name}: {covered} pixels, native vs Glide (no bias) at most {worst} ulps ({worst_rel:.1e} relative); the Glide path's bias adds {}..{} ulps; {one_only} edge pixels covered by one path only",
-            bias_ulps.0, bias_ulps.1
-        );
-    }
-}
-
-#[test]
-fn glide_cars_are_hidden_behind_native_walls() {
-    let h = Harness::new(320, 240);
-    let glide = GlidePath::new(&h, 1 << 6);
-    let proj = camera().proj;
-    let frame = FrameData { views: vec![view()], ..Default::default() };
-    let wall = rect(-2000.0, -1600.0, 2000.0, 1600.0, 1000.0);
-    let scene = SceneData { materials: vec![Material::flat()], meshes: vec![native_mesh(&wall, 0)], statics: vec![Instance::new(0, Transform::IDENTITY)], ..Default::default() };
-    let centre = (h.h / 2 * h.w + h.w / 2) as usize;
-    // a "car" (Glide-drawn) just in front of and just behind the native wall
-    let mut threshold = None;
-    for dz in [-5.0f32, -1.0, -0.1, -0.01, 0.0, 0.01, 0.1, 1.0, 5.0] {
-        h.clear([0.0; 4]);
-        h.native(&scene, &frame, 0.0);
-        glide.draw(&h, &proj, &rect(-300.0, -300.0, 300.0, 300.0, 1000.0 + dz), 0x81);
-        let c = h.colors()[centre];
-        let (d, stencil) = h.depths()[centre];
-        let shown = c == [255, 0, 0, 255];
-        assert_eq!(shown, stencil == 0x81);
-        if dz < 0.0 {
-            assert!(shown, "car {dz} in front of the wall is hidden");
-            assert!(ulps(d, DEPTH_SCALE / (1000.0 + dz)) <= 70);
-        }
-        if dz >= 0.1 {
-            assert!(!shown, "car {dz} behind the wall shows");
-            assert_eq!(stencil, 0, "wall pixels keep stencil 0 (scenery for the decal tests)");
-        }
-        if !shown && threshold.is_none() {
-            threshold = Some(dz);
-        }
-    }
-    eprintln!("hybrid: a Glide car is hidden from {:?} units behind a native wall at 1000 (the Glide path's depth bias)", threshold);
-}
-
-/// Polygons reaching behind the eye (view z <= 0), as world polygons beside the game's
-/// camera do (`docs/re/native/near.md`): everything in front of the near plane is drawn,
-/// exactly where the projection puts it (a wall to the right, as the frame-2100 wall; a
-/// decal floor, as shadows and marks under the camera).
 #[test]
 fn polygons_through_the_eye_plane_are_clipped_at_the_near_plane() {
     let h = Harness::new(320, 240);
@@ -822,7 +579,7 @@ fn decal_multiply_and_mode_3_blend() {
     }
 }
 
-/// Wave 3's depth rules for moving objects (renderer.rs `ST_*`): decals are pulled over
+/// The depth rules for moving objects (renderer.rs `ST_*`): decals are pulled over
 /// statics only; blended surfaces of moving instances (car glass, overlays) lie over the
 /// moving instances' reflective surfaces up to `OVERLAY_WINDOW_PULL` in front of them, over
 /// anything else up to `OVERLAY_PULL`; their opaque texels then hide what is behind them
@@ -1218,7 +975,7 @@ fn shader_vertex_is_32_bytes() {
 }
 
 /// What each feature costs (`cargo test --release --offline -p sr-render feature_costs --
-/// --ignored --nocapture`): the `SR_NATIVE_TEST` scene at 1920 x 1080 on the hardware
+/// --ignored --nocapture`): the synthetic scene (`test_scene`) at 1920 x 1080 on the hardware
 /// device, with every feature on and with each one off (`test_scene::Off`), interleaved in
 /// rounds so that drift and other load on the machine spread over all configurations. Per
 /// frame: the CPU time to build the frame description, the CPU time to submit it

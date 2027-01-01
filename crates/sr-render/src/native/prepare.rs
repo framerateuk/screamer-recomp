@@ -59,11 +59,9 @@ fn expand6(v: u32) -> u32 {
     (v << 2) | (v >> 4)
 }
 
-/// Expand one level (`w` x `h` texels in `format`) to RGBA8, the same bit replication as
-/// the Glide path (`sr_runtime::glide::tex`). With `key` (`0xRRGGBB`), texels of that colour
+/// Expand one level (`w` x `h` texels in `format`) to RGBA8 (bit replication). With `key` (`0xRRGGBB`), texels of that colour
 /// get alpha 0 and the colour of their opaque neighbours (no dark fringes under bilinear
-/// filtering); every other texel's alpha is 255 (Glide's chroma key ignores texel alpha,
-/// and the shader then only tests alpha).
+/// filtering); every other texel's alpha is 255 (the shader then only tests alpha).
 pub fn expand_level(format: &TexFormat, px: &[u8], w: u32, h: u32, key: Option<u32>) -> Vec<u32> {
     let n = (w * h) as usize;
     let b8 = |i: usize| *px.get(i).unwrap_or(&0) as u32;

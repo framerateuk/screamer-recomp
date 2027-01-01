@@ -7,8 +7,7 @@ fn main() {
     // No address randomisation for the program: Windows loads it at its own base (4 MB),
     // above the conventional memory region. Randomised, it was sometimes loaded at 20000h
     // (the base is chosen per file and boot, so every start of that file got it): over the
-    // region the launcher reserves (0C0000h-0FFFFFh), DOS memory fell back to virtual, and
-    // the 2D pictures' hooks crashed on the game's sprite tables there (2026-11-23).
+    // region the launcher reserves (0C0000h-0FFFFFh), DOS memory fell back to virtual.
     println!("cargo:rustc-link-arg-bins=/DYNAMICBASE:NO");
     // ...and at 90000h, with a block of padding first in its code (91000h-FFFFFh): VGA memory and DOS memory
     // (A0000h-FFFFFh) are part of the program's image, which Windows maps before anything else (src/dosmem.rs).

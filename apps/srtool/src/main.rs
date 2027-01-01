@@ -1,11 +1,10 @@
 //! `srtool` — developer utility for inspecting the original game files.
 //!
 //! ```text
-//! srtool disc    <image.mds>            table of contents and volume info
-//! srtool ls      <image.mds>            list every file on the data track
-//! srtool extract <image.mds> <dir>      copy the data track's files to a folder
-//! srtool raw     <image.mds> <lba> <count> <file>  raw 2352-byte sectors (decimal LBA) to a file
-//! srtool dat     <image.mds> <DATA\LOCAL.DAT> [<entry> <file>]  list a game archive, or unpack an entry
+//! srtool disc    <image>                table of contents and volume info
+//! srtool ls      <image>                list every file on the data track
+//! srtool extract <image>     <dir>      copy the data track's files to a folder
+//! srtool raw     <image>     <lba> <count> <file>  raw 2352-byte sectors (decimal LBA) to a file
 //! srtool le     <file.exe>             LE objects, entry point and fixup summary
 //! srtool hash    <file>...              SHA-256 of files
 //! srtool dis     <file.exe> <addr> [len] disassemble at a link address (hex), fixups applied
@@ -90,30 +89,6 @@ fn cmd_raw(path: &str, lba: &str, count: &str, out: &str) -> Res {
     disc.read_raw(lba, count, &mut buf)?;
     std::fs::write(out, &buf)?;
     println!("{count} sectors from lba {lba} -> {out}");
-    Ok(())
-}
-
-/// List the entries of one of the game's `.DAT` archives on the disc, or unpack one entry
-/// (decompressed) to a file.
-fn cmd_dat(path: &str, archive: &str, entry: Option<(&str, &str)>) -> Res {
-    let disc = Disc::open(path)?;
-    let fs = disc.filesystem()?;
-    let e = fs.lookup(archive)?.ok_or_else(|| format!("{archive} is not on this disc"))?;
-    let data = fs.read_file(&e)?;
-    let arc = sr_disc::dat::Archive::parse(&data)?;
-    match entry {
-        None => {
-            for e in arc.entries() {
-                println!("{:16} offset {:8} stored {:8} size {:8} flags {}", e.name, e.offset, e.stored, e.size, e.flags);
-            }
-        }
-        Some((name, out)) => {
-            let e = arc.find(name).ok_or_else(|| format!("{name} is not in {archive}"))?;
-            let bytes = arc.read(e)?;
-            std::fs::write(out, &bytes)?;
-            println!("{} ({} bytes) -> {out}", e.name, bytes.len());
-        }
-    }
     Ok(())
 }
 
@@ -237,8 +212,6 @@ fn main() -> ExitCode {
         ["ls", p] => cmd_ls(p),
         ["extract", p, d] => cmd_extract(p, d),
         ["raw", p, l, n, o] => cmd_raw(p, l, n, o),
-        ["dat", p, a] => cmd_dat(p, a, None),
-        ["dat", p, a, e, o] => cmd_dat(p, a, Some((e, o))),
         ["le", p] => cmd_le(p),
         ["hash", ..] => cmd_hash(&args[1..]),
         ["dis", p, a] => cmd_dis(p, a, "100"),
@@ -249,7 +222,7 @@ fn main() -> ExitCode {
         ["crt-list", p] => cmd_crt_list(p, None),
         ["crt-list", p, f] => cmd_crt_list(p, Some(f)),
         _ => {
-            eprintln!("usage: srtool disc|ls|extract|raw|dat|le|hash|dis|crt-pack|crt-list ... (see source header)");
+            eprintln!("usage: srtool disc|ls|extract|raw|le|hash|dis|crt-pack|crt-list ... (see source header)");
             return ExitCode::from(2);
         }
     };

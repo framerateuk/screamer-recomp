@@ -1,6 +1,6 @@
 [package]
 name = "sr-render"
-description = "Direct3D 11 renderer and window for the native Glide implementation"
+description = "Direct3D 11 renderer and window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -10,11 +10,6 @@ use crate::mem::{self, FLAT_CS};
 use crate::sel::Descriptor;
 
 impl Dpmi {
-    /// Memory blocks allocated by the guest: (address, size).
-    pub fn regions(&self) -> Vec<(u32, u32)> {
-        self.blocks.values().copied().collect()
-    }
-
     fn free_bytes(&self) -> u32 {
         self.blocks.values().fold(REPORTED_FREE, |remaining, &(_, size)| remaining.saturating_sub(size))
     }

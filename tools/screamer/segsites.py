@@ -6,15 +6,14 @@
 The disassembly starts at the entry point and at every code address a fixup names, and follows calls and
 jumps; data between functions is never read as code (a plain linear sweep finds hundreds of false fs:/gs:
 "instructions" in data). Code reached only through computed calls is missed by that: with `gaps`, a second pass
-also starts at each stretch of code bytes the first left unread (after its nop / int3 padding). Screamer 2's
-software programs keep four copies of the polygon clipper there; callers filter what that pass finds (it reads
-data too). With `loads`, the instructions that load fs or gs are listed as well (`mov`, `pop`, `lfs` / `lgs`).
+also starts at each stretch of code bytes the first left unread (after its nop / int3 padding): a copy of the
+polygon clipper is there; callers filter what that pass finds (it reads data too). With `loads`, the instructions that load fs or gs are listed as well (`mov`, `pop`, `lfs` / `lgs`).
 Needs capstone (pip install capstone).
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screamer2"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from le_load import load  # noqa: E402
 
 import capstone  # noqa: E402

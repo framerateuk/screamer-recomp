@@ -1,4 +1,4 @@
-//! CRT emulation for Screamer Rally: a Rust port of ShaderGlass's Direct3D 11 shader
+//! CRT emulation: a Rust port of ShaderGlass's Direct3D 11 shader
 //! runtime, running RetroArch's slang shader library (as ShaderGlass precompiles it to
 //! DXBC) on the game's finished frames.
 //!

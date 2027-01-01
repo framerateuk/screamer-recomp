@@ -384,7 +384,7 @@ pub fn spawn(title: &str, width: u32, height: u32, mode: WindowMode, keys: KeySi
         .name("window".into())
         .spawn(move || unsafe {
             let inst = GetModuleHandleW(None).unwrap_or_default();
-            let class = w!("ScreamerRallyWindow");
+            let class = w!("ScreamerEnhancedWindow");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: inst.into(),

@@ -1,4 +1,4 @@
-//! A synthetic scene for `SR_NATIVE_TEST` (no game data): a large textured ground far from
+//! A synthetic scene for the tests (no game data): a large textured ground far from
 //! the world's origin, a few hundred boxes (static and moving), colour-keyed trees, glass
 //! panes, additive glows, mirror-like spheres with the game's reflection (mode 5: per-vertex
 //! normals, scroll, the env map animated by the env phase), animated flags (fixed phases,
@@ -378,13 +378,12 @@ fn materials(off: Off) -> Vec<Material> {
     let chrome = Material {
         anim: (!off.anim).then_some(TexAnim { first: FLAG_FRAMES, count: 4, source: AnimSource::Env }),
         texgen: if off.reflect { TexGen::Vertex } else { TexGen::Reflection { scale: [1.0, 1.0], offset: [0.0, 0.0] } },
-        bilinear: true,
         ..Material::opaque(5).culled(cw)
     };
     let flag = Material { anim: (!off.anim).then_some(TexAnim { first: 0, count: FLAG_FRAMES, source: AnimSource::Phase }), ..Material::opaque(9) };
     let multiply = Material::decal(Some(21), Transparency::Blended(Blend { src: BlendFactor::DstColor, dst: BlendFactor::SrcColor }), 40.0);
     vec![
-        Material { bilinear: true, ..Material::opaque(0).culled(cw) },
+        Material::opaque(0).culled(cw),
         Material::opaque(1).culled(cw),
         Material::opaque(2).culled(cw),
         Material::flat().culled(cw),

@@ -14,10 +14,7 @@
 //! The controller is polled on its own thread at 500 Hz; connecting and disconnecting is
 //! detected at any time (hot-plug). Menu navigation uses the D-pad and face buttons, sent
 //! to the game as the keys its menus expect.
-//!
-//! The controller's motors are driven from the player's car in races ([`rumble`]).
 
-pub mod rumble;
 pub mod script;
 mod xinput;
 
@@ -122,7 +119,7 @@ pub struct PadSettings {
     pub steer_dead_zone: f32,
     /// Steering sensitivity: input multiplier before the curve (0.1..4).
     pub steer_sensitivity: f32,
-    /// Steering response exponent: 1 = linear (as a 1997 joystick), >1 = finer near center.
+    /// Steering response exponent: 1 = linear (as a joystick of the time), >1 = finer near center.
     pub steer_curve: f32,
     /// Fraction of trigger travel ignored (0..0.9).
     pub trigger_dead_zone: f32,
@@ -137,10 +134,8 @@ pub struct PadSettings {
     pub gear_down: Vec<Source>,
     /// Next race camera (sent as CAMERA_KEY).
     pub camera: Vec<Source>,
-    /// The game's M key (sent as MIRROR_KEY): the map's zoom in Screamer, the mirror in Screamer Rally.
-    pub mirror: Vec<Source>,
-    /// Vibration strength (`controls.vibration`).
-    pub vibration: rumble::Level,
+    /// The map's zoom (sent as MAP_KEY).
+    pub map_zoom: Vec<Source>,
 }
 
 impl Default for PadSettings {
@@ -158,8 +153,7 @@ impl Default for PadSettings {
             gear_up: vec![Source::Button(0x0200)],
             gear_down: vec![Source::Button(0x0100)],
             camera: vec![Source::Button(0x8000), Source::Button(0x0080)],
-            mirror: vec![Source::Button(0x4000)],
-            vibration: rumble::Level::Medium,
+            map_zoom: vec![Source::Button(0x4000)],
         }
     }
 }
@@ -233,13 +227,6 @@ pub struct KeyboardKeys {
     pub gear_down: u8,
 }
 
-impl Default for KeyboardKeys {
-    fn default() -> Self {
-        // the game's defaults (CONFIG\DEFCTRL.CFG)
-        KeyboardKeys { accelerate: 0x48, brake: 0x50, left: 0x4b, right: 0x4d, gear_up: 0x36, gear_down: 0x1d }
-    }
-}
-
 /// Joystick output: axes in game units, button bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Joystick {
@@ -296,8 +283,8 @@ pub const MENU_KEYS: &[(u16, u8, bool)] = &[
 /// Pseudo scancode sent to the key sink when the controller's camera input is pressed
 /// (no PC key uses it; the application turns it into the game's view keys).
 pub const CAMERA_KEY: u8 = 0x7e;
-/// Pseudo scancode for the controller's mirror input (the application sends M).
-pub const MIRROR_KEY: u8 = 0x7d;
+/// Pseudo scancode for the controller's map zoom input (the application sends M).
+pub const MAP_KEY: u8 = 0x7d;
 
 pub type JoystickSink = Box<dyn Fn(Joystick, bool) + Send>;
 pub type KeySink = Box<dyn Fn(u8) + Send>;
@@ -341,8 +328,6 @@ pub struct InputConfig {
     pub menu_keys: bool,
     /// Scripted controller instead of XInput (tests): see [`script`].
     pub script: Option<script::Script>,
-    /// Vibration allowed (controller mode; a keyboard player's pad stays still).
-    pub rumble: bool,
 }
 
 pub struct Input {
@@ -373,9 +358,8 @@ fn run(cfg: InputConfig, kb: Arc<KeyboardState>, joy: JoystickSink, keys: KeySin
     let mut last_scan = None::<Instant>;
     let mut menu_down = [false; 128];
     let mut camera_down = false;
-    let mut mirror_down = false;
+    let mut map_down = false;
     let mut last = None;
-    let mut rumble = rumble::Output::new(cfg.rumble);
     loop {
         let now = Instant::now();
         let state = if let Some(sc) = &cfg.script {
@@ -406,8 +390,6 @@ fn run(cfg: InputConfig, kb: Arc<KeyboardState>, joy: JoystickSink, keys: KeySin
             // keyboard-only driving through the joystick still works without a controller
             j = map(&PadState::default(), &pad, cfg.keyboard.as_ref().map(|k| (k, &kbs)));
         }
-        // the motors (the scripted controller has none: only logged)
-        rumble.update(now, if cfg.script.is_some() { None } else { slot }, pad.vibration);
         let out = (j, connected || cfg.keyboard.is_some());
         if last != Some(out) {
             joy(out.0, out.1);
@@ -418,11 +400,11 @@ fn run(cfg: InputConfig, kb: Arc<KeyboardState>, joy: JoystickSink, keys: KeySin
             keys(CAMERA_KEY);
         }
         camera_down = camera;
-        let mirror = strongest(&p, &pad.mirror, &pad) >= 0.5;
-        if mirror && !mirror_down {
-            keys(MIRROR_KEY);
+        let map_zoom = strongest(&p, &pad.map_zoom, &pad) >= 0.5;
+        if map_zoom && !map_down {
+            keys(MAP_KEY);
         }
-        mirror_down = mirror;
+        map_down = map_zoom;
         if cfg.menu_keys {
             for &(_, code, ext) in MENU_KEYS {
                 // several buttons may share a key: it is down while any of them is
@@ -486,7 +468,7 @@ mod tests {
         assert_eq!(j.axes[1], 1023);
         assert!(j.axes[3] > 500 && j.axes[3] < 600, "{}", j.axes[3]);
         assert_eq!(j.buttons, 1);
-        // LB shifts down; X (the mirror) and Y (the camera) are not gear buttons
+        // LB shifts down; X (the map's zoom) and Y (the view) are not gear buttons
         let j = map(&PadState { buttons: 0x0100, ..Default::default() }, &cfg, None);
         assert_eq!(j.buttons, 2);
         assert_eq!(j.axes, [0; 4]);
@@ -504,7 +486,7 @@ mod tests {
     #[test]
     fn keyboard_merge() {
         let cfg = PadSettings::default();
-        let k = KeyboardKeys::default();
+        let k = KeyboardKeys { accelerate: 0x48, brake: 0x50, left: 0x4b, right: 0x4d, gear_up: 0x36, gear_down: 0x1d };
         let mut down = [false; 128];
         down[0x4b] = true; // left
         down[0x48] = true; // up

@@ -8,8 +8,8 @@
 //!   sector size (0x10), start sector (0x24), start offset in the MDF (0x28, 64-bit)
 //! * extra block, 8 bytes: pregap, length
 //!
-//! The MDF does not always hold every sector of the disc: the Italian Screamer Rally image
-//! leaves out the 150-sector pregap of track 2, so from track 2 on a sector's place in the
+//! The MDF does not always hold every sector of the disc: some images
+//! leave out the 150-sector pregap of track 2, so from track 2 on a sector's place in the
 //! file is its LBA minus 150. Each track is therefore read from its own start offset.
 
 use crate::{RAW_SECTOR, Result, Segment, Track, TrackKind, format_err};
@@ -94,7 +94,7 @@ impl Descriptor {
             if let Some(n) = self.entries.get(i + 1).filter(overlaps) {
                 return format_err(format!("track {} overlaps track {}", e.point, n.point));
             }
-            segments.push(Segment { start: e.start, count, file: 0, offset: e.offset, stride: RAW_SECTOR as u32 });
+            segments.push(Segment { start: e.start, count, file: 0, offset: e.offset, stride: RAW_SECTOR as u32, audio: e.mode == 0xa9 });
         }
         let last = segments.last().expect("at least one track");
         let total_sectors = last.start + last.count;
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn pregap_left_out() {
-        // as the Italian Screamer Rally MDF: track 2's 150-sector pregap (LBA 1000..1150)
+        // an MDF without track 2's 150-sector pregap (LBA 1000..1150)
         // is not in the file, so from track 2 on file sector = LBA - 150
         let d = mds(&[(1, 0xaa, 0, 0), (2, 0xa9, 1150, 1000 * RAW), (3, 0xa9, 1450, 1300 * RAW)]);
         let (segs, tracks, total) = parse(&d).unwrap().layout(1700 * RAW).unwrap();

@@ -81,8 +81,8 @@ pub const OUTPUT_SCALES: &[(f32, &str, &str)] = &[
     (0.25, "25%", "25"),
 ];
 
-/// Keys that, held, show the game without the shader (ShaderGlass: Tab, which the game
-/// may use): scancode and name.
+/// Keys that, held, show the game without the shader (ShaderGlass's own is Tab, a key
+/// games use): scancode and name.
 pub const HOLD_KEYS: &[(u8, &str)] = &[(0, "Off"), (0x57, "F11"), (0x46, "Scroll Lock"), (0x0e, "Backspace"), (0x29, "` (grave)")];
 
 /// Everything the player sets in the CRT tab.

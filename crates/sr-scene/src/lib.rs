@@ -2,7 +2,7 @@
 //! runtime extracts from the game's memory, in neutral form. No guest addresses and no
 //! Direct3D types; `std` only. `sr-runtime` fills it, `sr-render` draws it.
 //!
-//! Where each piece comes from in the game (verified in wave 1, `docs/re/native/`):
+//! Where each piece comes from in the game (`docs/re/native/`, written for Screamer Rally, whose engine came after Screamer's):
 //! world objects and models (`world.md`), polygons, materials, texture coordinates,
 //! reflection and sky (`polygons.md`), textures, palettes and animation frames
 //! (`textures.md`), transforms, cameras and projections (`transforms.md`).
@@ -42,11 +42,6 @@
 
 use std::ops::Range;
 
-/// The game's eye sits this many world units behind its view origin along the view axis
-/// (`transforms.md`: the projection divides by `z - 128`, the near plane is view z = 0).
-/// A [`Camera`]'s `pos` is the eye, i.e. the game's camera position moved back by this.
-pub const EYE_OFFSET: f64 = 128.0;
-
 /// Everything uploaded once per track or menu scene.
 #[derive(Clone, Debug, Default)]
 pub struct SceneData {
@@ -74,19 +69,19 @@ pub struct TextureData {
     pub pixels: Vec<u8>,
     pub mipmaps: Mipmaps,
     /// The texture's own colour key (`0x00RRGGBB`, as `Transparency::ChromaKey`), used in place of a colour-keyed
-    /// material's key for this texture: the frames of one animated material can have different keys
-    /// (Screamer 2's wheels). `None`: the material's key.
+    /// material's key for this texture: the frames of one animated material can have different keys.
+    /// `None`: the material's key.
     pub key: Option<u32>,
 }
 
-/// Texel formats (the Glide formats the game can use, plus already expanded RGBA).
+/// Texel formats (palettes, the 16-bit formats of the time, and already expanded RGBA).
 /// Everything is expanded to 8-bit RGBA at upload.
 #[derive(Clone, Debug)]
 pub enum TexFormat {
     /// 8-bit palette index. Palette entries are `0x00RRGGBB` (the alpha byte is ignored:
-    /// paletted texels are opaque, as with Glide's `GR_TEXFMT_P_8`).
+    /// paletted texels are opaque).
     Indexed8 { palette: Box<[u32; 256]> },
-    /// 16 bits: palette index in the low byte, alpha in the high byte (`GR_TEXFMT_AP_88`).
+    /// 16 bits: palette index in the low byte, alpha in the high byte.
     IndexedAlpha88 { palette: Box<[u32; 256]> },
     /// 16 bits r5 g6 b5.
     Rgb565,
@@ -153,8 +148,6 @@ pub struct Material {
     pub combine: Combine,
     /// Texture addressing in u and v.
     pub wrap: [Wrap; 2],
-    /// The game asks for bilinear filtering (used when the filter setting is "game").
-    pub bilinear: bool,
 }
 
 impl Default for Material {
@@ -168,7 +161,6 @@ impl Default for Material {
             cull: Cull::None,
             combine: Combine::Modulate,
             wrap: [Wrap::Repeat; 2],
-            bilinear: false,
         }
     }
 }
@@ -186,15 +178,6 @@ impl Material {
     /// Blended polygons (sorted back to front, no depth written).
     pub fn blended(texture: Option<u32>, blend: Blend) -> Material {
         Material { texture, transparency: Transparency::Blended(blend), ..Default::default() }
-    }
-    /// Environment-mapped reflection, blended over what is behind (car glass, chrome).
-    pub fn env_map(texture: u32, blend: Blend) -> Material {
-        Material {
-            texture: Some(texture),
-            transparency: Transparency::Blended(blend),
-            texgen: TexGen::Reflection { scale: [1.0, 1.0], offset: [0.0, 0.0] },
-            ..Default::default()
-        }
     }
     /// Polygons lying on other surfaces (shadows, tyre marks, road markings): depth tested
     /// as if `pull` world units nearer, no depth written, drawn after the opaque surfaces.
@@ -240,7 +223,7 @@ pub enum AnimSource {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Transparency {
     Opaque,
-    /// Texels whose colour is `key` (`0xRRGGBB`) are not drawn (Glide's chroma key).
+    /// Texels whose colour is `key` (`0xRRGGBB`) are not drawn (a chroma key).
     ChromaKey { key: u32 },
     /// Blended with the frame buffer.
     Blended(Blend),
@@ -262,7 +245,7 @@ impl Blend {
     pub const MULTIPLY: Blend = Blend { src: BlendFactor::DstColor, dst: BlendFactor::Zero };
 }
 
-/// Blend factors (Glide's `GR_BLEND_*` that have a Direct3D equivalent).
+/// Blend factors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlendFactor {
     Zero,
@@ -350,7 +333,7 @@ pub enum Wrap {
     Clamp,
 }
 
-/// How the texel and the vertex colour make the pixel (Glide's colour / alpha combine).
+/// How the texel and the vertex colour make the pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Combine {
     /// colour = texel * vertex colour, alpha = texel alpha * vertex alpha.
@@ -418,14 +401,6 @@ impl Transform {
         Transform { origin, ..Transform::IDENTITY }
     }
 
-    /// From the draft contract's row-major 3 x 4 matrix (translation in the last column).
-    pub fn from_3x4(m: [f32; 12]) -> Transform {
-        Transform {
-            basis: [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]],
-            origin: [m[3] as f64, m[7] as f64, m[11] as f64],
-        }
-    }
-
     /// Apply to a model-space point (f64).
     pub fn apply(&self, p: [f32; 3]) -> [f64; 3] {
         let b = &self.basis;
@@ -475,9 +450,8 @@ pub struct FrameData {
     /// [`AnimSource::Phase`].
     pub clock: u32,
     /// The reflection map's animation value, for [`AnimSource::Env`]. In the game it is
-    /// per object (`[7bb98]` = instance +3Ch); Rally China's reflection map has a single
-    /// frame, so one value per frame (the player's car's +3Ch) is enough until a track
-    /// with an animated reflection map shows otherwise.
+    /// per object (`[7bb98]` = instance +3Ch); one value per frame is enough, as no reflection
+    /// map met so far is animated.
     pub env_phase: u32,
     /// Moving objects (cars, wheels, moving parts), meshes of the scene. The order matters:
     /// cars, marks, shadows, smoke far to near (as the runtime fills it; decals draw in this
@@ -624,7 +598,7 @@ pub struct View {
     pub camera: Camera,
     /// Screen rectangle `[x0, y0, x1, y1]` in game pixels (640 x 480 space). A rectangle
     /// spanning the game's whole width (`x0 <= 0`, `x1 >= 640`) covers the whole widescreen
-    /// view (the game's Hor+ extension), like the Glide path's clip windows.
+    /// view (the game's Hor+ extension).
     pub viewport: [f32; 4],
     /// The picture is a mirror image (rear-view mirror): flipped horizontally inside the
     /// viewport; the renderer swaps the culled winding to match.
@@ -691,7 +665,7 @@ impl Projection {
     }
 }
 
-/// Distance fog, as Glide's fog table: 64 entries indexed by the view depth w (entry i at
+/// Distance fog, as a fog table: 64 entries indexed by the view depth w (entry i at
 /// `w = 2^(3 + i / 4) / (8 - i % 4)`, from 1 to 52428), 0 = no fog, 255 = fog colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
@@ -703,7 +677,7 @@ pub struct Fog {
 }
 
 impl Fog {
-    /// The table's w for entry `i` (Glide's `guFogTableIndexToW`).
+    /// The table's w for entry `i`.
     pub fn index_to_w(i: usize) -> f32 {
         (2.0f32).powi(3 + (i / 4) as i32) / (8 - (i % 4) as i32) as f32
     }

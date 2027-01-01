@@ -4,7 +4,6 @@
 //! Installing a hook verifies the original bytes at the address (so a hook can never be
 //! applied to an unexpected executable), then overwrites them with `jmp stub`.
 
-
 use crate::Machine;
 use crate::cpu::HookFrame;
 use crate::mem;
@@ -19,7 +18,7 @@ pub enum HookResult {
 }
 
 /// Hook handler; `arg` is the value given when the hook was installed (lets one handler
-/// serve many hooks, e.g. all Glide imports).
+/// serve many hooks).
 pub type Handler = fn(&mut Machine, &mut HookFrame, arg: u32) -> HookResult;
 
 pub struct Hook {
@@ -99,28 +98,6 @@ pub struct Hooks {
 }
 
 impl Machine {
-    /// A hook or patch whose original bytes are not there: an error, or with `lenient` (a program
-    /// of the same engine run through Rally's profile, `LoadedImage::xlat`) a warning, and skipped.
-    pub fn refuse(&self, why: String) -> Result<(), String> {
-        if self.lenient {
-            crate::warn!("skipped: {why}");
-            Ok(())
-        } else {
-            Err(why)
-        }
-    }
-
-    /// A module of Rally's profile that does not fit the program (`lenient`): a warning, not the end.
-    pub fn soft(&self, what: &str, r: Result<(), String>) -> Result<(), String> {
-        match r {
-            Err(e) if self.lenient => {
-                crate::warn!("skipped {what}: {e}");
-                Ok(())
-            }
-            r => r,
-        }
-    }
-
     /// Replace the code at `link_addr` (a link-time address) with a call to `handler`.
     /// `expect` must match the original bytes there; at least 5 bytes are overwritten.
     pub fn install_hook(&mut self, name: &'static str, link_addr: u32, expect: &[u8], handler: Handler) -> Result<(), String> {
@@ -139,7 +116,7 @@ impl Machine {
         let addr = self.img.link(link_addr);
         let actual = unsafe { mem::slice(addr, expect.len() as u32) };
         if actual != expect {
-            return self.refuse(format!(
+            return Err(format!(
                 "hook {name} at {link_addr:#x}: original bytes differ (expected {}, found {})",
                 hex(expect),
                 hex(actual)
@@ -162,21 +139,10 @@ impl Machine {
         Ok(())
     }
 
-    /// Diagnostic hook that runs `handler` and then the original function unchanged: the
-    /// overwritten prologue instructions are relocated into a trampoline (they must not be
+    /// Run `handler` before the original code at `link_addr`, which then goes on unchanged: the
+    /// overwritten instructions are relocated into a trampoline (they must not be
     /// relative branches). `handler` receives the trampoline address as its argument and
     /// should return `HookResult::Resume(arg)`.
-    /// Replace original bytes at `link_addr` (verified first) with `new`.
-    pub fn patch(&mut self, what: &str, link_addr: u32, expect: &[u8], new: &[u8]) -> Result<(), String> {
-        let addr = self.img.link(link_addr);
-        let actual = unsafe { mem::slice(addr, expect.len() as u32) };
-        if actual != expect {
-            return self.refuse(format!("{what} at {link_addr:#x}: original bytes differ ({})", hex(actual)));
-        }
-        unsafe { mem::slice_mut(addr, new.len() as u32).copy_from_slice(new) };
-        Ok(())
-    }
-
     pub fn install_observer(&mut self, name: &'static str, link_addr: u32, handler: Handler) -> Result<(), String> {
         use iced_x86::{Decoder, DecoderOptions, FlowControl};
         let addr = self.img.link(link_addr);
@@ -186,7 +152,7 @@ impl Machine {
         while len < 5 {
             let ins = dec.decode();
             if ins.is_invalid() || ins.flow_control() != FlowControl::Next {
-                return self.refuse(format!("observer {name} at {link_addr:#x}: prologue has a branch"));
+                return Err(format!("observer {name} at {link_addr:#x}: prologue has a branch"));
             }
             len += ins.len();
         }

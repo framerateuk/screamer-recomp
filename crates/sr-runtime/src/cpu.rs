@@ -5,7 +5,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
 
 pub const CF: u32 = 1 << 0;
 pub const ZF: u32 = 1 << 6;
-pub const IF: u32 = 1 << 9;
 pub const DF: u32 = 1 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

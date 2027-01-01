@@ -1,7 +1,6 @@
 //! Sampling profiler (diagnostics, `SR_SAMPLE=1`): a thread stops the guest thread about
 //! every half millisecond, reads its EIP and lets it go on; the report lists the hottest
-//! places (guest code by link address, host code by module), separately for the
-//! interpolated frames.
+//! places (guest code by link address, host code by module).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -18,9 +17,7 @@ const BUCKET: u32 = 32;
 #[derive(Default)]
 struct Samples {
     all: HashMap<u32, u32>,
-    extra: HashMap<u32, u32>,
     total: u64,
-    total_extra: u64,
 }
 
 static SAMPLES: Mutex<Option<Samples>> = Mutex::new(None);
@@ -82,19 +79,18 @@ pub fn start(thread: HANDLE) {
             let thread = h as HANDLE;
             // nothing may allocate or lock while the guest is stopped (it may hold the
             // heap or log lock): read the context, resume, then record
-            let (eip, extra) = unsafe {
+            let eip = unsafe {
                 if SuspendThread(thread) == u32::MAX {
                     break;
                 }
                 let mut ctx: CONTEXT = std::mem::zeroed();
                 ctx.ContextFlags = CONTEXT_CONTROL;
                 let ok = GetThreadContext(thread, &mut ctx) != 0;
-                let extra = crate::interp::in_extra_draw();
                 ResumeThread(thread);
                 if !ok {
                     continue;
                 }
-                (ctx.Eip, extra)
+                ctx.Eip
             };
             let mut s = SAMPLES.lock().unwrap();
             let Some(s) = s.as_mut() else { break };
@@ -102,10 +98,6 @@ pub fn start(thread: HANDLE) {
             *window.entry(key).or_default() += 1;
             *s.all.entry(key).or_default() += 1;
             s.total += 1;
-            if extra {
-                *s.extra.entry(key).or_default() += 1;
-                s.total_extra += 1;
-            }
         }
     });
 }
@@ -119,14 +111,12 @@ pub fn report(m: &crate::Machine) {
         None if m.arena.contains(a) => format!("arena {a:#x}"),
         None => crate::trap::module_of(a),
     };
-    for (title, map, total) in [("all", &s.all, s.total), ("extra frames", &s.extra, s.total_extra)] {
-        if total == 0 {
-            continue;
-        }
+    let (map, total) = (&s.all, s.total);
+    if total > 0 {
         let mut v: Vec<_> = map.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
         let n = std::env::var("SR_SAMPLE_TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
-        crate::info!("  samples ({title}): {total}");
+        crate::info!("  samples: {total}");
         // by module first (host code is spread over many buckets)
         let mut modules: HashMap<String, u32> = HashMap::new();
         for (a, c) in map {

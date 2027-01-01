@@ -1,7 +1,12 @@
-# The Claude Renderer: design
+# The Modern Renderer: design
+
+> This document and the ones in `re/native/` come from [ScreamerRally-Recomp](https://github.com/Rick-Barber/ScreamerRally-Recomp/tree/main/docs),
+> where this renderer was first made for Screamer Rally (1997). They are kept here because the code of its shared core (`crates/sr-scene`,
+> `crates/sr-render/src/native`) refers to them. The documents they mention that are not here are in that repository. How
+> Screamer's own world gets into the renderer is described in `crates/sr-runtime/src/profile/screamer_scene.rs`.
 
 The design of the renderer that replaces the 1997 3D drawing (in the program's settings:
-Graphics > Renderer > Claude Renderer, the default; "native renderer" in the code), how it
+Graphics > Renderer > Modern Renderer, the default; "native renderer" in the code), how it
 was built in waves, and what each wave verified.
 
 ## Goal

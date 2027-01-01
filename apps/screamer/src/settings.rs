@@ -5,7 +5,7 @@
 //! is created with all defaults and comments on first run.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sr_input::{PadSettings, Source, parse_sources};
 
@@ -19,12 +19,6 @@ pub enum InputMode {
 
 #[derive(Clone)]
 pub struct Settings {
-    /// The player's game (`[game] path`): the CD image (`.mds`, `.cue`, `.iso`) or the folder
-    /// of the DOS game installed without its CD; asked for at the first start.
-    pub game: Option<PathBuf>,
-    /// Games remembered by earlier versions (`disc`, `disc_italian`, `disc_english`): tried
-    /// when `game` is not set (`firstrun::choose`), never written back.
-    pub earlier_games: Vec<PathBuf>,
     pub window: sr_render::window::WindowMode,
     /// Windowed client size.
     pub width: u32,
@@ -36,28 +30,15 @@ pub struct Settings {
     pub aspect: sr_render::Aspect,
     /// The 3D scene drawn at this percentage of the screen's resolution (50-200).
     pub render_scale: u32,
-    /// The menus' 3D scenes widen too (2D pictures keep black sides).
-    pub wide_menus: bool,
     pub filter: sr_render::Filter,
     pub vsync: bool,
     pub interpolate: bool,
     pub fps_cap: u32,
-    /// Hidden surfaces by depth buffer (on) or by the game's polygon sorting (off).
-    pub depth_buffer: bool,
     /// Frame rate counter in a corner of the screen.
     pub show_fps: bool,
-    /// Every object at its highest detail level (the game lowers it with distance).
-    pub max_detail: bool,
-    /// 3D vertices at their exact screen positions (the game rounds to its 640 x 400 grid).
-    pub precise_geometry: bool,
-    /// World visibility: 0 the game's lists, 1 extended.
-    pub visibility: u8,
-    /// The world drawn by the Modern Renderer (the native renderer) instead of the game's own
-    /// software drawing (`graphics.renderer = modern`, the default; `original`: as in 1995).
+    /// The races drawn by the Modern Renderer instead of the game's own software drawing (`graphics.renderer = modern`,
+    /// the default; `original`: as in 1995).
     pub native_renderer: bool,
-    /// Native renderer: the chase cameras kept in front of walls (`graphics.camera_collision`,
-    /// on by default; only the drawn camera changes).
-    pub camera_collision: bool,
     pub master_volume: f32,
     pub music_volume: f32,
     pub sfx_volume: f32,
@@ -65,12 +46,6 @@ pub struct Settings {
     pub original_mixing: bool,
     pub input: InputMode,
     pub menu_buttons: bool,
-    pub unlock_all: bool,
-    /// The races' condition (`gameplay.conditions`): 0 the game's choice (night and fog in
-    /// some championship stages), 1 day, 2 night, 3 fog, 4 no fog (`sr_runtime::conditions`).
-    pub conditions: u8,
-    /// Simulation steps per second (25, 33 or 50).
-    pub simulation_rate: u32,
     pub pad: PadSettings,
     /// CRT emulation (`[crt]`): the CRT tab's options; `crt.params` holds the chosen
     /// preset's changed parameters (filled from `crt_params` when used).
@@ -84,53 +59,32 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let s = Settings {
-            game: None,
-            earlier_games: Vec::new(),
-            window: sr_render::window::WindowMode::Windowed,
+        Settings {
+            window: sr_render::window::WindowMode::Borderless,
             width: 1280,
             height: 960,
             exclusive_resolution: None,
             aspect: sr_render::Aspect::Auto,
             render_scale: 100,
-            wide_menus: true,
-            filter: sr_render::Filter::Nearest,
+            filter: sr_render::Filter::Bilinear,
             vsync: true,
             interpolate: true,
             fps_cap: 0,
-            depth_buffer: true,
             show_fps: false,
-            max_detail: true,
-            precise_geometry: true,
-            visibility: 1,
             native_renderer: true,
-            camera_collision: true,
             master_volume: 1.0,
             music_volume: 1.0,
             sfx_volume: 1.0,
             original_mixing: true,
             input: InputMode::Auto,
             menu_buttons: true,
-            unlock_all: false,
-            conditions: 0,
-            simulation_rate: 33,
             pad: PadSettings::default(),
             crt: sr_crt::CrtSettings::default(),
             crt_favorites: Vec::new(),
             crt_recent: Vec::new(),
             crt_params: BTreeMap::new(),
-        };
-        screamer_defaults(s)
+        }
     }
-}
-
-/// Screamer's defaults (as Screamer 2 Recomp's, tested on the Deck, 18 Dec 2026): no depth buffer,
-/// bilinear filtering, borderless fullscreen.
-fn screamer_defaults(mut s: Settings) -> Settings {
-    s.depth_buffer = false;
-    s.filter = sr_render::Filter::Bilinear;
-    s.window = sr_render::window::WindowMode::Borderless;
-    s
 }
 
 fn sources(v: &[Source]) -> String {
@@ -254,7 +208,6 @@ impl Settings {
         let filter = match self.filter {
             sr_render::Filter::Nearest => "nearest",
             sr_render::Filter::Bilinear => "bilinear",
-            sr_render::Filter::Game => "game",
         };
         let input = match self.input {
             InputMode::Auto => "auto",
@@ -325,7 +278,7 @@ impl Settings {
              ; next race camera (the game's own views F1-F4 in turn; on the keyboard: C)\n\
              camera = {}\n\
              ; map zoom, the next level (on the keyboard: M)\n\
-             mirror = {}\n\
+             map_zoom = {}\n\
              ; dead zones in percent of travel\n\
              steer_dead_zone = {}\n\
              trigger_dead_zone = {}\n\
@@ -363,7 +316,7 @@ impl Settings {
             sources(&p.gear_up),
             sources(&p.gear_down),
             sources(&p.camera),
-            sources(&p.mirror),
+            sources(&p.map_zoom),
             pct(p.steer_dead_zone),
             pct(p.trigger_dead_zone),
             pct(p.steer_sensitivity),
@@ -376,7 +329,7 @@ impl Settings {
 
     /// Settings written by the previous version with its default controller layout (Y / X
     /// as second gear buttons, the camera only on the right stick click) get the current
-    /// defaults (Y camera, X mirror). Returns true when something changed.
+    /// defaults (Y camera, X map zoom). Returns true when something changed.
     pub fn migrate(&mut self) -> bool {
         use sr_input::Source::Button;
         let p = &mut self.pad;
@@ -385,7 +338,7 @@ impl Settings {
             p.gear_up = d.gear_up;
             p.gear_down = d.gear_down;
             p.camera = d.camera;
-            p.mirror = d.mirror;
+            p.map_zoom = d.map_zoom;
             return true;
         }
         false
@@ -424,19 +377,12 @@ impl Settings {
             };
             let p = &mut s.pad;
             let ok = match key.as_str() {
-                "game.path" => {
-                    s.game = (!v.is_empty()).then(|| PathBuf::from(v));
-                    true
-                }
-                // earlier versions: their images, tried when no game is set; the language
-                // is the game's now
-                "game.disc" | "game.disc_italian" | "game.disc_english" => {
-                    if !v.is_empty() {
-                        s.earlier_games.push(PathBuf::from(v));
-                    }
-                    true
-                }
-                "game.language" => true,
+                // Options of earlier versions, all without effect in Screamer (and the game's place: it is found beside
+                // the program): read without a warning, not written again.
+                "game.path" | "game.disc" | "game.disc_italian" | "game.disc_english" | "game.language" | "display.wide_menus"
+                | "graphics.draw_distance" | "graphics.depth_buffer" | "graphics.detail" | "graphics.precise_geometry"
+                | "graphics.visibility" | "graphics.camera_collision" | "gameplay.simulation_rate" | "gameplay.unlock_all"
+                | "gameplay.conditions" | "controls.vibration" | "controller.autopilot" => true,
                 "display.mode" => match v.to_ascii_lowercase().as_str() {
                     "windowed" | "window" => Some(sr_render::window::WindowMode::Windowed),
                     "borderless" | "fullscreen" => Some(sr_render::window::WindowMode::Borderless),
@@ -459,41 +405,19 @@ impl Settings {
                 "graphics.render_scale" => {
                     num(sr_render::display::RENDER_SCALE_MIN as f32, sr_render::display::RENDER_SCALE_MAX as f32).map(|x| s.render_scale = x.round() as u32).is_some()
                 }
-                "display.wide_menus" => flag().map(|b| s.wide_menus = b).is_some(),
                 "graphics.filter" => match v.to_ascii_lowercase().as_str() {
                     "nearest" => Some(sr_render::Filter::Nearest),
                     "bilinear" => Some(sr_render::Filter::Bilinear),
-                    // 0.1.0 offered it (Screamer Rally's: as the game asks the 3dfx card)
+                    // 0.1.0 offered it: sharp pixels
                     "game" => Some(sr_render::Filter::Nearest),
                     _ => None,
                 }
                 .map(|f| s.filter = f)
                 .is_some(),
                 "graphics.vsync" => flag().map(|b| s.vsync = b).is_some(),
-                // earlier versions: the draw distance is always the longest now
-                "graphics.draw_distance" => true,
                 "graphics.interpolate" => flag().map(|b| s.interpolate = b).is_some(),
                 "graphics.fps_cap" => num(0.0, 1000.0).map(|x| s.fps_cap = x as u32).is_some(),
-                "graphics.depth_buffer" => flag().map(|b| s.depth_buffer = b).is_some(),
-                "gameplay.simulation_rate" => num(20.0, 60.0).map(|x| s.simulation_rate = x as u32).is_some(),
                 "graphics.show_fps" => flag().map(|b| s.show_fps = b).is_some(),
-                "graphics.detail" => match v.to_ascii_lowercase().as_str() {
-                    "maximum" | "max" | "high" => Some(true),
-                    "original" => Some(false),
-                    _ => None,
-                }
-                .map(|b| s.max_detail = b)
-                .is_some(),
-                "graphics.precise_geometry" => flag().map(|b| s.precise_geometry = b).is_some(),
-                "graphics.visibility" => match v.to_ascii_lowercase().as_str() {
-                    "original" => Some(0),
-                    "extended" => Some(1),
-                    // earlier versions' "everything in view": extended
-                    "everything" | "all" => Some(1),
-                    _ => None,
-                }
-                .map(|x| s.visibility = x)
-                .is_some(),
                 "graphics.renderer" => match v.to_ascii_lowercase().as_str() {
                     "original" | "software" | "glide" => Some(false),
                     "modern" | "claude" | "native" => Some(true),
@@ -501,7 +425,6 @@ impl Settings {
                 }
                 .map(|b| s.native_renderer = b)
                 .is_some(),
-                "graphics.camera_collision" => flag().map(|b| s.camera_collision = b).is_some(),
                 "audio.master_volume" => num(0.0, 100.0).map(|x| s.master_volume = x / 100.0).is_some(),
                 "audio.music_volume" => num(0.0, 100.0).map(|x| s.music_volume = x / 100.0).is_some(),
                 "audio.sfx_volume" => num(0.0, 100.0).map(|x| s.sfx_volume = x / 100.0).is_some(),
@@ -521,21 +444,9 @@ impl Settings {
                 .map(|m| s.input = m)
                 .is_some(),
                 "controls.menu_buttons" => flag().map(|b| s.menu_buttons = b).is_some(),
-                "controls.vibration" => sr_input::rumble::Level::parse(v).map(|l| p.vibration = l).is_some(),
-                "gameplay.unlock_all" => flag().map(|b| s.unlock_all = b).is_some(),
-                "gameplay.conditions" => match v.to_ascii_lowercase().as_str() {
-                    "game" | "auto" => Some(0),
-                    "day" => Some(1),
-                    "night" => Some(2),
-                    "fog" => Some(3),
-                    "no_fog" => Some(sr_runtime::conditions::NO_FOG),
-                    _ => None,
-                }
-                .map(|x| s.conditions = x)
-                .is_some(),
-                // Screamer Rally's, never Screamer's (0.1.1 and earlier wrote it)
-                "controller.autopilot" => true,
-                "controller.steer" | "controller.accelerate" | "controller.brake" | "controller.gear_up" | "controller.gear_down" | "controller.camera" | "controller.mirror" => {
+                "controller.steer" | "controller.accelerate" | "controller.brake" | "controller.gear_up" | "controller.gear_down" | "controller.camera"
+                // (`mirror`: earlier versions' name of the map's zoom)
+                | "controller.map_zoom" | "controller.mirror" => {
                     match parse_sources(v) {
                         Ok(list) => {
                             let slot = match key.as_str() {
@@ -544,7 +455,7 @@ impl Settings {
                                 "controller.brake" => &mut p.brake,
                                 "controller.gear_up" => &mut p.gear_up,
                                 "controller.camera" => &mut p.camera,
-                                "controller.mirror" => &mut p.mirror,
+                                "controller.map_zoom" | "controller.mirror" => &mut p.map_zoom,
                                 _ => &mut p.gear_down,
                             };
                             *slot = list;
@@ -658,9 +569,6 @@ impl Settings {
     }
 }
 
-/// The settings file's opening lines: the game's name, and its place (`SCREAMER\\` and `disc\\`
-/// beside the program; `path` is not used).
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,21 +581,25 @@ mod tests {
         assert_eq!(s.to_ini(), d.to_ini());
     }
 
+    /// A settings file of 0.1.0 to 0.1.3 and of this runtime's earlier programs: no warnings, the dead options not
+    /// written again, the map's zoom under its new name.
     #[test]
-    fn the_game_and_earlier_keys() {
-        let (s, warn) = Settings::parse("[game]\npath = C:\\games\\sr\n");
+    fn earlier_keys() {
+        let old = "[game]\npath = C:\\games\\sr\nlanguage = English\ndisc_italian = C:\\cd\\it.mds\ndisc_english = D:\\en\\en.cue\n\
+            [display]\nwide_menus = on\n\
+            [graphics]\ndraw_distance = 150\nvisibility = everything\ndepth_buffer = on\nprecise_geometry = on\ncamera_collision = off\ndetail = original\n\
+            [gameplay]\nunlock_all = on\nconditions = night\nsimulation_rate = 50\n\
+            [controls]\nvibration = high\n[controller]\nautopilot = LS\nmirror = RS,B\n";
+        let (s, warn) = Settings::parse(old);
         assert!(warn.is_empty(), "{warn:?}");
-        assert_eq!(s.game.as_deref(), Some(Path::new("C:\\games\\sr")));
-        let (back, _) = Settings::parse(&s.to_ini());
-        assert_eq!(back.to_ini(), s.to_ini());
-        // (the game is found beside the program: the path is read, not written)
-        assert!(!Settings::default().to_ini().contains("path ="));
-        // earlier versions' keys: read (by key name), never written back, no warnings
-        let (s, warn) = Settings::parse("[game]\nlanguage = English\ndisc_italian = C:\\cd\\Screamer Rally.mds\ndisc_english = D:\\en\\srally.cue\n");
-        assert!(warn.is_empty(), "{warn:?}");
-        assert_eq!(s.game, None);
-        assert_eq!(s.earlier_games, [Path::new("D:\\en\\srally.cue"), Path::new("C:\\cd\\Screamer Rally.mds")]);
-        assert!(!s.to_ini().lines().any(|l| l.starts_with("disc") || l.starts_with("language")));
+        assert_eq!(s.pad.map_zoom, sr_input::parse_sources("RS,B").unwrap());
+        let ini = s.to_ini();
+        assert!(ini.contains("\nmap_zoom = RS,B\n"));
+        for line in old.lines().filter_map(|l| l.split_once(" = ")) {
+            assert!(!ini.contains(&format!("\n{} =", line.0)), "{}", line.0);
+        }
+        let (s, warn) = Settings::parse("[controller]\nmap_zoom = X,LS\n");
+        assert!(warn.is_empty() && s.pad.map_zoom.len() == 2, "{warn:?}");
     }
 
     #[test]
@@ -699,16 +611,6 @@ mod tests {
         assert_eq!(s.pad.brake.len(), 2);
         assert_eq!(s.music_volume, 1.0);
         assert_eq!(warn.len(), 2, "{warn:?}");
-    }
-
-    #[test]
-    fn vibration_setting() {
-        use sr_input::rumble::Level;
-        assert_eq!(Settings::default().pad.vibration, Level::Medium);
-        let (s, warn) = Settings::parse("[controls]\nvibration = High\n");
-        assert!(warn.is_empty() && s.pad.vibration == Level::High, "{warn:?}");
-        let (s, warn) = Settings::parse("[controls]\nvibration = strong\n");
-        assert!(s.pad.vibration == Level::Medium && warn.len() == 1);
     }
 
     #[test]
@@ -747,15 +649,8 @@ mod tests {
     }
 
     #[test]
-    fn autopilot_dropped() {
-        let (s, warn) = Settings::parse("[controller]\nautopilot = LS\n");
-        assert!(warn.is_empty(), "{warn:?}");
-        assert!(!s.to_ini().contains("autopilot"));
-    }
-
-    #[test]
     fn filter_setting() {
-        // 0.1.0 offered `game` (the 3dfx card's own choice): sharp pixels in Screamer
+        // 0.1.0 offered `game`: sharp pixels
         let (s, warn) = Settings::parse("[graphics]\nfilter = game\n");
         assert!(warn.is_empty() && s.filter == sr_render::Filter::Nearest, "{warn:?}");
         assert!(!s.to_ini().contains("3dfx"));
@@ -769,7 +664,7 @@ mod tests {
         let (s, warn) = Settings::parse("[graphics]\nrenderer = original\n");
         assert!(!s.native_renderer && warn.is_empty());
         assert!(s.to_ini().contains("renderer = original"));
-        // Screamer 2 Recomp's name
+        // another name of it
         let (s, warn) = Settings::parse("[graphics]\nrenderer = glide\n");
         assert!(!s.native_renderer && warn.is_empty());
         // earlier versions' name
@@ -777,13 +672,6 @@ mod tests {
         assert!(s.native_renderer && warn.is_empty());
         let (s, warn) = Settings::parse("[graphics]\nrenderer = vulkan\n");
         assert!(s.native_renderer && warn.len() == 1);
-        // earlier versions' keys and values: no warnings
-        let (s, warn) = Settings::parse("[graphics]\ndraw_distance = 150\nvisibility = everything\n");
-        assert!(s.visibility == 1 && warn.is_empty(), "{warn:?}");
-        // Screamer Rally's and Screamer 2's options: read, not written (no effect in Screamer)
-        let (s, warn) = Settings::parse("[graphics]\ncamera_collision = off\ndetail = original\n[gameplay]\nunlock_all = on\n");
-        assert!(!s.camera_collision && warn.is_empty(), "{warn:?}");
-        assert!(["camera_collision", "detail", "visibility", "unlock_all", "simulation_rate", "vibration", "wide_menus"].iter().all(|k| !s.to_ini().contains(&format!("\n{k} ="))));
     }
 
     #[test]

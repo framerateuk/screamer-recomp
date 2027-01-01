@@ -4,7 +4,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XINPUT_VIBRATION, XInputGetState, XInputSetState};
+use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 
 use crate::PadState;
 
@@ -16,13 +16,6 @@ pub fn get(slot: u32) -> Option<PadState> {
     }
     let g = st.Gamepad;
     Some(PadState { buttons: g.wButtons, lt: g.bLeftTrigger, rt: g.bRightTrigger, lx: g.sThumbLX, ly: g.sThumbLY, rx: g.sThumbRX, ry: g.sThumbRY })
-}
-
-/// Motor speeds of controller `slot`: left = low-frequency (heavy), right = high-frequency
-/// (light). Returns XInput's result (0 = done, 1167 = not connected).
-pub fn set_vibration(slot: u32, left: u16, right: u16) -> u32 {
-    let mut v = XINPUT_VIBRATION { wLeftMotorSpeed: left, wRightMotorSpeed: right };
-    unsafe { XInputSetState(slot, &mut v) }
 }
 
 /// Sleeps with sub-millisecond resolution (a plain `Sleep` rounds up to the system tick).

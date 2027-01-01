@@ -171,10 +171,6 @@ impl Selectors {
         }
     }
 
-    pub fn is_emulated(&self, sel: u16) -> bool {
-        (sel | 3) >= FIRST_EMULATED
-    }
-
     /// Record a segment register load. Returns `Err` for selectors that do not exist.
     pub fn load(&mut self, seg: Seg, sel: u16) -> Result<Descriptor, String> {
         if sel & !3 == 0 {

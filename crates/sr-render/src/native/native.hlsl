@@ -3,7 +3,7 @@
 // Spaces: model -> frame space (world minus the frame origin, the main camera's position;
 // per-slot 3x4 transforms computed in f64 on the CPU) -> view space (x right, y down,
 // z forward) -> clip space by the game's projection. Depth is reversed and infinite:
-// z_ndc = depth_scale / z (larger = nearer), the same as the Glide path's depth buffer
+// z_ndc = depth_scale / z (larger = nearer)
 // ((1/w) / 256 with w = the game's view depth = z here), so both share one depth buffer.
 
 cbuffer ViewCb : register(b0)
@@ -262,7 +262,7 @@ PsIn vs_main(VsIn v)
 
 float fog_from_w(float w)
 {
-    // Glide fog table: entry i is at w = 2^(3 + i/4) / (8 - i%4), i.e. 1 .. 52428
+    // fog table: entry i is at w = 2^(3 + i/4) / (8 - i%4), i.e. 1 .. 52428
     w = clamp(w, 1.0, 52428.0);
     float e = floor(log2(w));
     float mt = w / exp2(e);

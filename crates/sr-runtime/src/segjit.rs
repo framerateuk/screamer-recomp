@@ -45,9 +45,6 @@ pub struct SegJit {
     protected: HashSet<u32>,
     pub translated: u32,
     pub refused: u32,
-    /// While set, every patch written to guest code is also logged here (extra frames
-    /// put guest memory back; these must survive).
-    pub patch_log: Option<Vec<(u32, Vec<u8>)>>,
     pub enabled: bool,
 }
 
@@ -84,7 +81,7 @@ fn i1(code: Code, r: Register) -> Instruction {
 impl SegJit {
     /// Scan the image for instructions that write into its code objects (self-modifying
     /// code); those bytes are never moved.
-    pub fn init(m: &mut Machine, extra_protected: &[(u32, u32)]) {
+    pub fn init(m: &mut Machine) {
         let mut protected = HashSet::new();
         for o in m.img.objects.iter().filter(|o| o.code) {
             let bytes = unsafe { mem::slice(o.addr, o.size) };
@@ -104,11 +101,6 @@ impl SegJit {
                         }
                     }
                 }
-            }
-        }
-        for &(a, len) in extra_protected {
-            for b in a..a + len {
-                protected.insert(b);
             }
         }
         for h in &m.hooks.list {
@@ -352,9 +344,6 @@ fn build(m: &mut Machine, site: u32) -> Option<u32> {
         for b in site + 5..end {
             mem::wr8(b, 0xcc);
         }
-    }
-    if let Some(log) = m.segjit.patch_log.as_mut() {
-        log.push((site, unsafe { mem::slice(site, end - site) }.to_vec()));
     }
     let offsets = res.new_instruction_offsets;
     for (k, ins) in window.iter().enumerate() {

@@ -1,13 +1,9 @@
 //! The game's view of the file system.
 //!
-//! * `C:` is a writable host folder (the "install"). Under `C:\SR` it is overlaid on the
-//!   CD's root directory, so the game sees a complete installation while every write
-//!   (configuration, replays, high scores) lands in the host folder and the CD image is
-//!   never modified.
-//! * `D:` is the CD (read-only), served straight from the user's disc image.
-//! * Without a CD (the DOS release installed in a folder, whose executable runs without its
-//!   CD: [`Vfs::from_folder`]) `C:\SR` is overlaid on that folder instead, read-only too (a
-//!   file the game writes is copied into the host folder first), and there is no `D:`.
+//! * `C:` is a writable host folder. Under `C:\SR` it is overlaid on the installed game's folder, so the game sees a
+//!   complete installation while every write (configuration, replays, high scores) lands in the host folder and the
+//!   installed game is never modified (a file the game changes is copied into the host folder first).
+//! * `D:` is the CD (read-only), served straight from the player's disc image, if there is one.
 
 use std::fs;
 use std::path::PathBuf;
@@ -44,11 +40,11 @@ pub struct ListEntry {
 }
 
 pub struct Vfs {
-    /// The CD's file system and the disc (`None`: a game folder, no CD).
+    /// The CD's file system and the disc (`None`: no CD image).
     pub iso: Option<IsoFs<'static>>,
     pub disc: Option<&'static Disc>,
-    /// The installed game's folder that `C:\SR` shows (`None`: the CD's root does).
-    pub game_dir: Option<PathBuf>,
+    /// The installed game's folder that `C:\SR` shows.
+    pub game_dir: PathBuf,
     /// Host folder that is drive C:.
     pub c_root: PathBuf,
     pub cur_drive: u8,
@@ -70,30 +66,12 @@ fn host_datetime(meta: &fs::Metadata) -> (u16, u16) {
 }
 
 impl Vfs {
-    pub fn new(disc: &'static Disc, c_root: PathBuf) -> Result<Vfs, String> {
-        let iso = disc.filesystem().map_err(|e| e.to_string())?;
-        Self::make(Some(iso), Some(disc), None, c_root)
-    }
-
-    /// `C:\SR` over the installed game in `game_dir` (its `STRT3FX.EXE`, `DATA`, `GFX` ...),
-    /// no CD.
-    pub fn from_folder(game_dir: PathBuf, c_root: PathBuf) -> Result<Vfs, String> {
+    /// `C:\SR` over the installed game in `game_dir`, and the CD (if any) as `D:`.
+    pub fn new(game_dir: PathBuf, disc: Option<&'static Disc>, c_root: PathBuf) -> Result<Vfs, String> {
         if !game_dir.is_dir() {
             return Err(format!("{} is not a folder", game_dir.display()));
         }
-        Self::make(None, None, Some(game_dir), c_root)
-    }
-
-    /// `C:\SR` over the installed game in `game_dir`, and the CD as `D:`.
-    pub fn from_folder_and_disc(game_dir: PathBuf, disc: &'static Disc, c_root: PathBuf) -> Result<Vfs, String> {
-        if !game_dir.is_dir() {
-            return Err(format!("{} is not a folder", game_dir.display()));
-        }
-        let iso = disc.filesystem().map_err(|e| e.to_string())?;
-        Self::make(Some(iso), Some(disc), Some(game_dir), c_root)
-    }
-
-    fn make(iso: Option<IsoFs<'static>>, disc: Option<&'static Disc>, game_dir: Option<PathBuf>, c_root: PathBuf) -> Result<Vfs, String> {
+        let iso = disc.map(|d| d.filesystem()).transpose().map_err(|e| e.to_string())?;
         fs::create_dir_all(c_root.join("SR")).map_err(|e| format!("cannot create {}: {e}", c_root.display()))?;
         let mut cwd: [String; 26] = Default::default();
         for c in cwd.iter_mut() {
@@ -104,12 +82,12 @@ impl Vfs {
     }
 
     /// The host path of `rel` (a path below `C:\SR`) in the game folder.
-    fn game_path(&self, rel: &str) -> Option<PathBuf> {
-        let mut p = self.game_dir.clone()?;
+    fn game_path(&self, rel: &str) -> PathBuf {
+        let mut p = self.game_dir.clone();
         for part in rel.split('\\').filter(|s| !s.is_empty()) {
             p.push(part);
         }
-        Some(p)
+        p
     }
 
     /// Make a DOS path absolute and canonical: `C:\SR\GFX\MAP11.DAT`.
@@ -151,8 +129,8 @@ impl Vfs {
         p
     }
 
-    /// The CD path an install-relative path maps to, if it is inside `C:\SR`.
-    fn overlay_cd_path(rel: &str) -> Option<&str> {
+    /// The path in the game's folder that a path of drive C: maps to, if it is inside `C:\SR`.
+    fn overlay_path(rel: &str) -> Option<&str> {
         if rel.eq_ignore_ascii_case("SR") {
             Some("")
         } else if rel.len() > 3 && rel[..3].eq_ignore_ascii_case("SR\\") {
@@ -178,49 +156,13 @@ impl Vfs {
                 if let Ok(meta) = fs::metadata(&host) {
                     return Some(if meta.is_dir() { Node::HostDir(host) } else { Node::HostFile(host) });
                 }
-                let below = Self::overlay_cd_path(rel)?;
-                if self.game_dir.is_some() {
-                    let p = self.game_path(below)?;
-                    let meta = fs::metadata(&p).ok()?;
-                    return Some(if meta.is_dir() { Node::HostDir(p) } else { Node::HostFile(p) });
-                }
-                self.cd_lookup(below)
+                let p = self.game_path(Self::overlay_path(rel)?);
+                let meta = fs::metadata(&p).ok()?;
+                Some(if meta.is_dir() { Node::HostDir(p) } else { Node::HostFile(p) })
             }
             CD_DRIVE => self.cd_lookup(rel),
             _ => None,
         }
-    }
-
-    /// The last `len` bytes of file `abs` (all of it when shorter); `None` when there is no
-    /// such file or it cannot be read.
-    pub fn read_tail(&self, abs: &str, len: usize) -> Option<Vec<u8>> {
-        use std::io::{Read, Seek, SeekFrom};
-        match self.lookup(abs)? {
-            Node::HostFile(p) => {
-                let mut f = fs::File::open(p).ok()?;
-                let size = f.metadata().ok()?.len();
-                let n = (len as u64).min(size);
-                f.seek(SeekFrom::Start(size - n)).ok()?;
-                let mut out = vec![0; n as usize];
-                f.read_exact(&mut out).ok()?;
-                Some(out)
-            }
-            Node::CdFile(e) => {
-                let n = len.min(e.size as usize);
-                let pos = e.size as usize - n;
-                let skip = pos % 2048;
-                let data = self.disc?.read_data(e.lba + (pos / 2048) as u32, skip + n).ok()?;
-                Some(data.get(skip..skip + n)?.to_vec())
-            }
-            _ => None,
-        }
-    }
-
-    /// The entry names of the game's `.DAT` archive `abs` (its directory only is read).
-    pub fn archive_names(&self, abs: &str) -> Option<Vec<String>> {
-        let last = self.read_tail(abs, 4)?;
-        let dir = sr_disc::dat::directory_size(last.as_slice().try_into().ok()?);
-        sr_disc::dat::names_from_tail(&self.read_tail(abs, dir + 4)?).ok()
     }
 
     pub fn drive_exists(&self, drive: u8) -> bool {
@@ -228,7 +170,7 @@ impl Vfs {
     }
 
     /// Host path for writing `abs` (only drive C: is writable). Creates parent folders.
-    /// If the file only exists on the CD overlay and `copy_existing`, it is copied first.
+    /// If the file only exists in the game's folder and `copy_existing`, it is copied first.
     pub fn writable(&self, abs: &str, copy_existing: bool) -> Result<PathBuf, u16> {
         let (drive, rel) = Self::split(abs);
         if drive != 2 {
@@ -247,78 +189,38 @@ impl Vfs {
             }
         }
         if copy_existing && !host.exists() {
-            match self.lookup(abs) {
-                Some(Node::CdFile(e)) => {
-                    let data = self.iso.as_ref().ok_or(5u16)?.read_file(&e).map_err(|_| 5u16)?;
-                    fs::write(&host, data).map_err(|_| 5u16)?;
-                }
-                // the game folder's file: the folder is never written
-                Some(Node::HostFile(src)) if src != host => {
-                    fs::copy(&src, &host).map_err(|_| 5u16)?;
-                }
-                _ => {}
+            // the game folder's file: the folder is never written
+            if let Some(Node::HostFile(src)) = self.lookup(abs).filter(|n| !matches!(n, Node::HostFile(p) if *p == host)) {
+                fs::copy(&src, &host).map_err(|_| 5u16)?;
             }
         }
         Ok(host)
     }
 
-    /// List the directory `dir_abs`, merging the host folder and the CD overlay.
+    /// List the directory `dir_abs`: the host folder's entries, then the game folder's that are not among them; or the
+    /// CD's.
     pub fn list(&self, dir_abs: &str) -> Vec<ListEntry> {
         let mut out: Vec<ListEntry> = Vec::new();
         let (drive, rel) = Self::split(dir_abs);
-        let push = |e: ListEntry, out: &mut Vec<ListEntry>| {
-            if !out.iter().any(|x| x.name == e.name) {
-                out.push(e);
-            }
-        };
-        if drive == 2 {
-            if let Ok(rd) = fs::read_dir(self.host_path(rel)) {
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().to_ascii_uppercase();
-                    if let Ok(meta) = e.metadata() {
-                        let (date, time) = host_datetime(&meta);
-                        push(
-                            ListEntry {
-                                name,
-                                size: meta.len().min(u32::MAX as u64) as u32,
-                                is_dir: meta.is_dir(),
-                                read_only: false,
-                                date,
-                                time,
-                            },
-                            &mut out,
-                        );
-                    }
-                }
-            }
-        }
-        let cd_dir = match drive {
-            2 => Self::overlay_cd_path(rel),
-            CD_DRIVE => Some(rel),
-            _ => None,
-        };
-        // the game folder below the host folder
-        if let Some(dir) = cd_dir.filter(|_| drive == 2).and_then(|r| self.game_path(r)) {
-            if let Ok(rd) = fs::read_dir(dir) {
-                for e in rd.flatten() {
-                    if let Ok(meta) = e.metadata() {
-                        let (date, time) = host_datetime(&meta);
-                        let name = e.file_name().to_string_lossy().to_ascii_uppercase();
-                        push(ListEntry { name, size: meta.len().min(u32::MAX as u64) as u32, is_dir: meta.is_dir(), read_only: false, date, time }, &mut out);
-                    }
-                }
-            }
-            return out;
-        }
-        if let (Some(Node::CdDir(d)), Some(iso)) = (cd_dir.and_then(|p| self.cd_lookup(p)), self.iso.as_ref()) {
-            if let Ok(entries) = iso.read_dir(&d) {
-                for e in entries {
+        if drive == CD_DRIVE {
+            if let (Some(Node::CdDir(d)), Some(iso)) = (self.cd_lookup(rel), self.iso.as_ref()) {
+                for e in iso.read_dir(&d).unwrap_or_default() {
                     let (y, mo, da, h, mi, s) = e.time;
                     let (date, time) = dos_datetime(y, mo, da, h, mi, s);
-                    push(
-                        ListEntry { name: e.name.clone(), size: e.size, is_dir: e.is_dir, read_only: drive == CD_DRIVE, date, time },
-                        &mut out,
-                    );
+                    out.push(ListEntry { name: e.name.clone(), size: e.size, is_dir: e.is_dir, read_only: true, date, time });
+                }
+            }
+        }
+        if drive != 2 {
+            return out;
+        }
+        for dir in [Some(self.host_path(rel)), Self::overlay_path(rel).map(|r| self.game_path(r))].into_iter().flatten() {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().to_ascii_uppercase();
+                let Ok(meta) = e.metadata() else { continue };
+                if !out.iter().any(|x| x.name == name) {
+                    let (date, time) = host_datetime(&meta);
+                    out.push(ListEntry { name, size: meta.len().min(u32::MAX as u64) as u32, is_dir: meta.is_dir(), read_only: false, date, time });
                 }
             }
         }

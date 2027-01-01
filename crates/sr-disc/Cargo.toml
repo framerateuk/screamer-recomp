@@ -1,6 +1,6 @@
 [package]
 name = "sr-disc"
-description = "Read the original Screamer Rally CD from an image or a folder (MDS/MDF, ISO 9660, CD-DA)"
+description = "Read a PC game CD from an image (CUE/BIN, ISO, MDS/MDF) and its ISO 9660 file system"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

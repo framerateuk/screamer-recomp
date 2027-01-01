@@ -1,6 +1,6 @@
 //! CRT emulation in the renderer (a child module of `d3d`, see `sr_crt`).
 //!
-//! While it is on, the whole frame (3D, HUD, the menus' pictures; both renderers) is drawn
+//! While it is on, the whole frame (3D, HUD, the menus' pictures) is drawn
 //! at the shader's input size, the game's own 480 lines by default: `resize_if_needed`
 //! asks `crt_input` for the scene's size, which then replaces the picture's size and the
 //! render scale. The present runs the preset on the scene into the back buffer
@@ -22,7 +22,7 @@ impl D3dBackend {
         let size = (s.width, s.height);
         let Ok(back_tex) = (unsafe { self.swap.GetBuffer::<ID3D11Texture2D>(0) }) else { return false };
         let time = sr_runtime::time::uptime().as_secs_f64();
-        let drew = self.crt.draw(&self.device, &self.ctx, scene, size, back, &back_tex, self.back_size, picture, self.gamma, time);
+        let drew = self.crt.draw(&self.device, &self.ctx, scene, size, back, &back_tex, self.back_size, picture, 1.0, time);
         for m in self.crt.take_log() {
             sr_runtime::info!("{m} (output {:?}, input {}x{}, GPU textures {:.1} MB)", self.crt.last_rect, size.0, size.1, self.crt.gpu_bytes() as f64 / 1048576.0);
         }
@@ -34,7 +34,6 @@ impl D3dBackend {
                 }
             }
         }
-        self.bound = None;
         drew
     }
 }

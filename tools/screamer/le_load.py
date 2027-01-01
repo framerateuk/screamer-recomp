@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Load a DOS/4GW (Watcom) LE executable into a flat memory image with fixups applied.
 
-    python3 tools/le_load.py GAME.EXE            # prints the object table and entry point
+    python3 tools/screamer/le_load.py GAME.EXE            # prints the object table and entry point
     from le_load import load; img = load(path)   # img.mem (bytearray from base 0), img.objects, img.eip,
                                                  # img.fixups ({place: target} of the 32-bit absolute ones)
 

@@ -16,7 +16,7 @@
 use iced_x86::{Decoder, DecoderOptions, Encoder, Formatter, Instruction, IntelFormatter, Mnemonic, OpKind, Register};
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO,
-    EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_SINGLE_STEP,
+    EXCEPTION_PRIV_INSTRUCTION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD,
@@ -143,15 +143,6 @@ unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
         crate::guest::guest_fs_loaded(ctx.SegFs as u16);
         ctx.SegFs = teb;
     }
-    if m.step_trace.as_ref().is_some_and(|t| t.active) {
-        if rec.ExceptionCode == EXCEPTION_SINGLE_STEP || rec.ExceptionCode == 0x4000_001e {
-            return step_trace(m, ctx);
-        }
-        static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
-            crate::info!("while tracing: exception {:#x} at {}", rec.ExceptionCode, m.where_(eip));
-        }
-    }
     if !(m.img.contains(eip) || m.arena.contains(eip)) {
         // Not guest code. Frame-based handlers are skipped while ESP is on the guest stack,
         // so report host faults here before passing them on.
@@ -165,9 +156,6 @@ unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
     }
     m.stats.traps += 1;
     *m.stats.sites.entry(eip).or_default() += 1;
-    if rec.ExceptionCode == EXCEPTION_SINGLE_STEP {
-        return step_trace(m, ctx);
-    }
     let r = match rec.ExceptionCode {
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_PRIV_INSTRUCTION | EXCEPTION_ILLEGAL_INSTRUCTION => handle(m, ctx, rec),
         EXCEPTION_BREAKPOINT if m.segjit.redirect.contains_key(&eip) => {
@@ -175,10 +163,7 @@ unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
             ctx.Eip = m.segjit.redirect[&eip];
             Ok(())
         }
-        EXCEPTION_BREAKPOINT if m.seg_sites.contains_key(&eip) => {
-            step_trace_maybe_start(m, ctx);
-            segment_site(m, ctx)
-        }
+        EXCEPTION_BREAKPOINT if m.seg_sites.contains_key(&eip) => segment_site(m, ctx),
         EXCEPTION_BREAKPOINT => Err("guest reached a poisoned (hooked) byte or int3".into()),
         EXCEPTION_INT_DIVIDE_BY_ZERO => Err("guest divide error".into()),
         c => Err(format!("unexpected exception {c:#010x}")),
@@ -187,62 +172,6 @@ unsafe extern "system" fn veh(ep: *mut EXCEPTION_POINTERS) -> i32 {
         Ok(()) => EXCEPTION_CONTINUE_EXECUTION,
         Err(e) => crate::fatal(m, ctx, &e),
     }
-}
-
-/// `SR_SEG_TRACE=n`: log the first n segment events after frame 200.
-fn seg_trace_on() -> bool {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static LEFT: AtomicI64 = AtomicI64::new(-1);
-    let mut left = LEFT.load(Ordering::Relaxed);
-    if left == -1 {
-        left = std::env::var("SR_SEG_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        LEFT.store(left, Ordering::Relaxed);
-    }
-    let frames = crate::try_machine().and_then(|m| m.glide.as_ref().map(|g| g.frames)).unwrap_or(0);
-    left > 0 && frames >= 200 && LEFT.fetch_sub(1, Ordering::Relaxed) > 0
-}
-
-/// Diagnostic execution tracer (`SR_STEP_TRACE=<steps>`): starting at the first patched
-/// segment site after frame 100, single-step the guest and record every executed image
-/// address; the set is written to `logs/executed.txt` at exit. Used to build exact patch
-/// lists for the hand-written asm modules (code vs. data cannot be told apart statically).
-pub struct StepTrace {
-    pub budget: u64,
-    pub active: bool,
-    pub seen: std::collections::BTreeSet<u32>,
-}
-
-const TF: u32 = 0x100;
-
-fn step_trace_maybe_start(m: &mut Machine, ctx: &mut CONTEXT) {
-    let frames = m.glide.as_ref().map_or(0, |g| g.frames);
-    if let Some(t) = &mut m.step_trace {
-        if !t.active && t.budget > 0 && frames >= 100 {
-            t.active = true;
-            crate::info!("step trace started at frame {frames}");
-            ctx.EFlags |= TF;
-        }
-    }
-}
-
-fn step_trace(m: &mut Machine, ctx: &mut CONTEXT) -> i32 {
-    let Some(t) = &mut m.step_trace else { return EXCEPTION_CONTINUE_SEARCH };
-    if !t.active {
-        ctx.EFlags &= !TF;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    if let Some(l) = m.img.to_link(ctx.Eip) {
-        t.seen.insert(l);
-    }
-    t.budget = t.budget.saturating_sub(1);
-    if t.budget == 0 {
-        t.active = false;
-        ctx.EFlags &= !TF;
-        crate::info!("step trace finished: {} distinct addresses", t.seen.len());
-    } else {
-        ctx.EFlags |= TF;
-    }
-    EXCEPTION_CONTINUE_EXECUTION
 }
 
 /// A patched segment-override instruction (`fs:`/`gs:`/`es:` with an emulated selector):
@@ -263,9 +192,6 @@ fn segment_site(m: &mut Machine, ctx: &mut CONTEXT) -> Result<(), String> {
     let next = eip + ins.len() as u32;
     if sreg_instruction(m, ctx, &ins, next)? {
         return Ok(());
-    }
-    if seg_trace_on() {
-        crate::info!("SEG site {} fs={:#x} gs={:#x} es={:#x}", m.where_(eip), m.sel.base(Seg::Fs), m.sel.base(Seg::Gs), m.sel.base(Seg::Es));
     }
     reexecute_low(m, ctx, &ins, eip, next)
 }
@@ -308,9 +234,6 @@ fn sreg_instruction(m: &mut Machine, ctx: &mut CONTEXT, ins: &Instruction, next:
             };
             m.sel.load(seg, sel).map_err(|e| format!("{e} (mov at {})", m.where_(ctx.Eip)))?;
             set_real_seg(ctx, seg);
-            if seg_trace_on() {
-                crate::info!("SEG load {} <- {sel:#06x} base {:#x} at {}", seg.name(), m.sel.base(seg), m.where_(ctx.Eip));
-            }
         }
         Mnemonic::Mov if op_seg(1).is_some() => {
             let sel = m.sel.virt_sel(op_seg(1).unwrap());
@@ -340,7 +263,7 @@ impl Machine {
         let addr = self.img.link(link_addr);
         let actual = unsafe { mem::slice(addr, expect.len() as u32) };
         if actual != expect && actual != self.img.relocate_expected(link_addr, expect).as_slice() {
-            return self.refuse(format!("segment site {link_addr:#x}: original bytes differ ({})", crate::hooks::hex(actual)));
+            return Err(format!("segment site {link_addr:#x}: original bytes differ ({})", crate::hooks::hex(actual)));
         }
         let mut orig = [0u8; 16];
         orig.copy_from_slice(unsafe { mem::slice(addr, 16) });
@@ -348,42 +271,6 @@ impl Machine {
         unsafe { mem::wr8(addr, 0xcc) };
         Ok(())
     }
-}
-
-/// Would the instruction at `ctx.Eip` raise one of the traps this layer handles?
-///
-/// Used by the interrupt injector on a suspended thread: if the guest stopped on such an
-/// instruction, the exception may already be in flight inside Windows, and changing the
-/// thread context then would corrupt it. Must not allocate.
-pub fn would_trap(ctx: &CONTEXT) -> bool {
-    let ins = decode(ctx.Eip);
-    if ins.is_invalid() {
-        return true;
-    }
-    match ins.mnemonic() {
-        Mnemonic::Int | Mnemonic::Int1 | Mnemonic::Int3 | Mnemonic::Into | Mnemonic::In | Mnemonic::Out | Mnemonic::Insb
-        | Mnemonic::Insw | Mnemonic::Insd | Mnemonic::Outsb | Mnemonic::Outsw | Mnemonic::Outsd | Mnemonic::Cli
-        | Mnemonic::Sti | Mnemonic::Hlt | Mnemonic::Lds | Mnemonic::Les | Mnemonic::Lfs | Mnemonic::Lgs | Mnemonic::Lss
-        | Mnemonic::Iretd | Mnemonic::Iret => return true,
-        _ => {}
-    }
-    if segment_load_target(&ins).is_some() {
-        return true;
-    }
-    for op in 0..ins.op_count() {
-        let kind = ins.op_kind(op);
-        let is_mem = matches!(
-            kind,
-            OpKind::Memory | OpKind::MemorySegSI | OpKind::MemorySegESI | OpKind::MemorySegDI | OpKind::MemorySegEDI | OpKind::MemoryESDI | OpKind::MemoryESEDI
-        );
-        if is_mem {
-            let addr = ins.virtual_address(op, 0, |reg, _, _| if seg_of(reg).is_some() { Some(0) } else { reg_value(ctx, reg).map(|v| v as u64) });
-            if addr.is_none_or(|a| a < 0x10000) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub fn decode(addr: u32) -> Instruction {
@@ -641,9 +528,6 @@ fn load_segment(m: &mut Machine, ctx: &mut CONTEXT, ins: &Instruction, seg: Seg,
         }
     };
     let d = m.sel.load(seg, sel).map_err(|e| format!("{e} ({})", format(ins)))?;
-    if seg_trace_on() {
-        crate::info!("SEG load {} <- {sel:#06x} base {:#x} at {}", seg.name(), d.base, m.where_(ctx.Eip));
-    }
     if d.base != 0 {
         crate::debug!(
             "{} <- {sel:#06x} (virtual base {:#x}) at {}",

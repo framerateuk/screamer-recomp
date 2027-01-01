@@ -75,7 +75,7 @@ pub fn spawn(script: &str, push: impl Fn(u8) + Send + 'static) -> Result<(), Str
     if sr_runtime::time::deterministic() {
         // virtual time: each key at its timer tick
         for (t, code, ext, release) in events {
-            let tick = (t * sr_runtime::events::HMI_BASE_HZ).round() as u64;
+            let tick = (t * sr_runtime::events::BASE_HZ).round() as u64;
             if ext {
                 sr_runtime::events::schedule_scancode(tick, 0xe0);
             }

@@ -2,11 +2,12 @@
 //!
 //! Supported: `FILE "name" BINARY`, `TRACK nn MODE1/2352 | MODE1/2048 | AUDIO`,
 //! `INDEX 00/01 mm:ss:ff`, `PREGAP mm:ss:ff` (sectors not stored in the file: silence).
-//! Single-file and one-file-per-track layouts both work.
+//! Single-file and one-file-per-track layouts both work. What a file is (raw sectors, a WAV, something else) is read
+//! from the file, not from the sheet's word for it (`crate::extent`).
 
 use std::path::{Path, PathBuf};
 
-use crate::{RAW_SECTOR, Result, Segment, Track, TrackKind, format_err};
+use crate::{Extent, RAW_SECTOR, Result, Segment, Track, TrackKind, format_err};
 
 struct CueTrack {
     number: u8,
@@ -51,8 +52,8 @@ fn words(line: &str) -> Vec<String> {
     out
 }
 
-/// Parse `text` (the sheet in `dir`); `size_of` gives each data file's size in bytes.
-pub(crate) fn layout(text: &str, dir: &Path, size_of: &dyn Fn(&Path) -> Result<u64>) -> Result<(Vec<PathBuf>, Vec<Segment>, Vec<Track>, u32)> {
+/// Parse `text` (the sheet in `dir`); `extent_of` gives where each file's sectors are in it.
+pub(crate) fn layout(text: &str, dir: &Path, extent_of: &dyn Fn(&Path) -> Result<Extent>) -> Result<(Vec<PathBuf>, Vec<Segment>, Vec<Track>, u32)> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut tracks: Vec<CueTrack> = Vec::new();
     for line in text.lines() {
@@ -109,7 +110,8 @@ pub(crate) fn layout(text: &str, dir: &Path, size_of: &dyn Fn(&Path) -> Result<u
         if in_file.iter().any(|t| t.stride != stride) {
             return format_err(format!("{}: tracks with different sector sizes in one file", path.display()));
         }
-        let sectors = (size_of(path)? / stride as u64) as u32;
+        let extent = extent_of(path)?;
+        let sectors = (extent.len / stride as u64) as u32;
         let base = lba;
         let mut shift = 0;
         for (j, t) in in_file.iter().enumerate() {
@@ -118,7 +120,10 @@ pub(crate) fn layout(text: &str, dir: &Path, size_of: &dyn Fn(&Path) -> Result<u
             if end < t.first || t.first > sectors {
                 return format_err(format!("track {}: indexes outside its file", t.number));
             }
-            segments.push(Segment { start: base + t.first + shift, count: end - t.first, file: fi, offset: t.first as u64 * stride as u64, stride });
+            if extent.readable {
+                let offset = extent.start + t.first as u64 * stride as u64;
+                segments.push(Segment { start: base + t.first + shift, count: end - t.first, file: fi, offset, stride, audio: t.kind == TrackKind::Audio });
+            }
             out.push(Track { number: t.number, kind: t.kind, start: base + t.index1 + shift, length: 0 });
         }
         lba = base + sectors + shift;
@@ -134,10 +139,10 @@ pub(crate) fn layout(text: &str, dir: &Path, size_of: &dyn Fn(&Path) -> Result<u
 mod tests {
     use super::*;
 
-    fn sizes(map: &'static [(&'static str, u64)]) -> impl Fn(&Path) -> Result<u64> {
+    fn sizes(map: &'static [(&'static str, u64)]) -> impl Fn(&Path) -> Result<Extent> {
         move |p: &Path| {
             let name = p.file_name().unwrap().to_str().unwrap().to_string();
-            map.iter().find(|(n, _)| *n == name).map(|(_, s)| *s).ok_or(crate::Error::Format("missing".into()))
+            map.iter().find(|(n, _)| *n == name).map(|(_, s)| Extent { start: 0, len: *s, readable: true }).ok_or(crate::Error::Format("missing".into()))
         }
     }
 
@@ -159,7 +164,7 @@ mod tests {
     #[test]
     fn clonecd_style_sheet() {
         // as CloneCD writes it next to an .img: one file, track and index numbers without
-        // leading zeros, no INDEX 00 (the English Screamer Rally image's sheet looks like this)
+        // leading zeros, no INDEX 00 (some images' sheets look like this)
         let cue = "FILE \"disc.img\" BINARY\n   TRACK 1 MODE1/2352\n   INDEX 1 00:00:00\n   TRACK 2 AUDIO\n   INDEX 1 18:17:41\n   TRACK 3 AUDIO\n   INDEX 1 22:43:35\n";
         let f = sizes(&[("disc.img", 2352 * 120_000)]);
         let (files, segs, tracks, total) = layout(cue, Path::new("d"), &f).unwrap();

@@ -3,13 +3,11 @@
 
     python3 -I s1_tables.py STARTL.EXE STARTH.EXE crates/sr-runtime/src/profile
 
-Screamer has no address map (its code matches Rally's only in the Watcom start-up and the joystick routine), so the
-sites come from a recursive disassembly of each program alone (segsites.py), kept to the engine. The HMI library's
-own gs: / fs: code reads far pointers through the flat data selector (`lgs` / `lfs` first) and is left out, as in
-Rally; above C0000h the engine's asm (four more clipper copies, the see-through span drawer) is mixed with it:
+The sites come from a recursive disassembly of each program (segsites.py), kept to the engine. The HMI library's
+own gs: / fs: code reads far pointers through the flat data selector (`lgs` / `lfs` first) and is left out; above C0000h the engine's asm (four more clipper copies, the see-through span drawer) is mixed with it:
 * every engine site the first pass reaches, except data read as code (`add [fs|gs]:[eax], al` = bytes 64 00 00 ...):
   the BIOS keyboard flags through selector 40h, a digit writer through a selector, the polygon clipper's tables;
-* the gap pass's hits that look like the clipper (ENGINE, as for Screamer 2): one more copy of it, called only
+* the gap pass's hits that look like the clipper (ENGINE): one more copy of it, called only
   through computed addresses;
 * above C0000h: the clipper and blend-table forms (ENGINE) within 200h bytes of such an fs: access, none of them
   within 30h bytes after an `lfs` / `lgs` (the HMI library's far pointers);
@@ -24,11 +22,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from segsites import sites as reached_sites  # noqa: E402
-from s2_soft_tables import ENGINE  # noqa: E402
-sys.path.insert(0, os.path.join(HERE, "..", "screamer2"))
 from le_load import load  # noqa: E402
 
 LIBRARY = 0xC0000
+R = r"e(?:ax|bx|cx|dx|si|di|bp)"
+# the engine's accesses: the polygon clippers' dword tables and the translucent span drawer's blend table
+ENGINE = re.compile(rf"^(cmp dword ptr [fg]s:\[{R}(\*2)?( \+ 4)?\], 0"
+                    rf"|(mov|sub|add) {R}, dword ptr [fg]s:\[{R}(\*2)?( \+ 4)?\]"
+                    rf"|mov dword ptr [fg]s:\[{R}(\*2)?( \+ 4)?\], ({R}|0)"
+                    rf"|mov al, byte ptr fs:\[eax\])$")
 DATA = re.compile(r"^add (byte|dword) ptr [fg]s:\[eax\], (al|eax)$")
 
 

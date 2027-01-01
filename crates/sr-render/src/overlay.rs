@@ -10,8 +10,8 @@
 //! group open, so nothing scrolls (except in windows under about 300 pixels). A tab can end
 //! in a paged list (`Row::Pager`, the CRT tab's shader parameters): the rows after the pager
 //! are shown a page at a time in the space the panel has left, the page following the
-//! selection. While it is open the Glide layer holds the game at a frame boundary (see
-//! `Backend::hold`), so the game is paused.
+//! selection. While it is open the runtime holds the game between two pictures
+//! (`sr_runtime::profile::screamer::hold`), so the game is paused.
 
 use windows::core::Interface;
 use std::sync::{Arc, Mutex};
@@ -787,7 +787,7 @@ fn paint_menu(menu: &Menu, lay: &Layout) -> Canvas {
     c.fill(w - 1, 1, 1, h - 2, BORDER);
     let right = PAD + CONTENT_W;
     // title, and the key that opens the menu (or what was saved)
-    c.text(PAD, TITLE_Y, "SCREAMER SETTINGS", WHITE);
+    c.text(PAD, TITLE_Y, "SCREAMER ENHANCED SETTINGS", WHITE);
     if menu.status.is_empty() {
         c.text_right(right, TITLE_Y, "F12 / BACK", MUTED);
     } else {

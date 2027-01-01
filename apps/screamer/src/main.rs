@@ -3,7 +3,7 @@
 //! Screamer (1995) for modern Windows and the Steam Deck.
 //!
 //! ```text
-//! ScreamerRecomp.exe [--folder SCREAMER --disc disc\Screamer.cue] [--exe STARTH.EXE] [--data DIR] [--log debug|trace]
+//! ScreamerEnhanced.exe [--folder SCREAMER --disc disc\Screamer.cue] [--exe STARTH.EXE] [--data DIR] [--log debug|trace]
 //! ```
 //!
 //! With no `--folder` the installed game and its CD image are looked for beside the program.
@@ -13,17 +13,18 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sr_runtime::log::{self, Level};
 
 mod crt_menu;
 mod display;
-mod firstrun;
-mod keyscript;
 mod dosmem;
+mod keyscript;
 mod launcher;
 mod menu;
+mod message;
 mod settings;
 
 use settings::{InputMode, Settings};
@@ -56,28 +57,8 @@ fn next_view(sc: u8) -> bool {
     sc & 0x7f == sr_input::CAMERA_KEY
 }
 
-/// The window mode used for `mode` this session: in the visibility editor exclusive
-/// fullscreen is borderless instead (an exclusive window is minimised when the editor's
-/// window takes the focus), and with a single monitor the game is windowed, so that the
-/// editor's window fits beside it (the editor moves and sizes the game's window to the
-/// left part of the screen); the setting itself is kept.
-pub fn session_window_mode(mode: sr_render::window::WindowMode) -> sr_render::window::WindowMode {
-    use sr_render::window::WindowMode;
-    if !sr_runtime::visedit::tool_mode() || mode == WindowMode::Windowed {
-        return mode;
-    }
-    let monitors = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CMONITORS) };
-    if monitors <= 1 { WindowMode::Windowed } else { WindowMode::Borderless }
-}
-
-/// The renderer used this session for the setting `native`: the visibility editor's edits are
-/// drawn by the native renderer only, so the tool always uses it (the setting is kept).
-pub fn session_native_renderer(native: bool) -> bool {
-    native || sr_runtime::visedit::tool_mode()
-}
-
 /// What the program needs beside it.
-const SCREAMER_NEEDS: &str = "Screamer runs from your own copy of the game. Put these next to ScreamerRecomp.exe:\n\n\
+const SCREAMER_NEEDS: &str = "Screamer runs from your own copy of the game. Put these next to ScreamerEnhanced.exe:\n\n\
     - the installed game: the SCREAMER folder the original installer made (with SCREAMER.CFG, STARTH.EXE and CONFIG), and\n\
     - your Screamer CD image (.cue and .bin, .iso or .mds), in a folder named disc or beside the program.\n\n\
     See the README for the details.";
@@ -97,8 +78,6 @@ struct Args {
     input: Option<InputMode>,
     fullscreen: bool,
     aspect: Option<sr_render::Aspect>,
-    /// `--vis-editor`: the visibility editor (`docs/05-visibility-editor.md`).
-    vis_editor: bool,
     /// Why Screamer beside the program cannot run (for the message).
     problem: Option<String>,
 }
@@ -106,7 +85,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let mut a = Args { disc: None, folder: None, data: exe_dir.join("data"), exe: "STARTH.EXE".into(), level: Level::Info, seconds: None, dump: None, filter: None, keys: None, pad: None, input: None, fullscreen: false, aspect: None, vis_editor: false, problem: None };
+    let mut a = Args { disc: None, folder: None, data: exe_dir.join("data"), exe: "STARTH.EXE".into(), level: Level::Info, seconds: None, dump: None, filter: None, keys: None, pad: None, input: None, fullscreen: false, aspect: None, problem: None };
     while let Some(k) = it.next() {
         let mut val = || it.next().ok_or_else(|| format!("{k} needs a value"));
         match k.as_str() {
@@ -124,14 +103,12 @@ fn parse_args() -> Result<Args, String> {
                 a.filter = Some(match val()?.as_str() {
                     "nearest" => sr_render::Filter::Nearest,
                     "bilinear" => sr_render::Filter::Bilinear,
-                    "game" => sr_render::Filter::Game,
                     f => return Err(format!("unknown filter {f}")),
                 })
             }
             "--keys" => a.keys = Some(val()?),
             "--pad" => a.pad = Some(val()?),
             "--fullscreen" => a.fullscreen = true,
-            "--vis-editor" => a.vis_editor = true,
             "--aspect" => {
                 let v = val()?;
                 a.aspect = Some(sr_render::Aspect::parse(&v).ok_or_else(|| format!("unknown aspect {v} (auto, 16:9, 21:9, 32:9 or 4:3)"))?)
@@ -170,7 +147,7 @@ fn screamer_beside(exe_dir: &Path, a: &mut Args) {
     let mut beside: Vec<PathBuf> = std::fs::read_dir(exe_dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect()).unwrap_or_default();
     beside.sort();
     dirs.extend(beside);
-    let Some(folder) = dirs.into_iter().find(|d| is_screamer1(d)) else {
+    let Some(folder) = dirs.into_iter().find(|d| is_screamer(d)) else {
         log::write(Level::Info, format_args!("no installed Screamer beside the program"));
         a.problem = Some("No installed Screamer found (a folder with SCREAMER.CFG, STARTH.EXE and CONFIG).".into());
         return;
@@ -198,80 +175,32 @@ fn screamer_beside(exe_dir: &Path, a: &mut Args) {
     a.folder = Some(folder);
 }
 
-/// The window's title.
-fn game_title(_exe: &str) -> &'static str {
-    "Screamer"
-}
-
-/// Create the files the original installer and SETUP program would have written.
-/// Returns the keyboard driving keys (merged into the joystick in controller mode).
-fn prepare_install(c_root: &Path, game: &Path, controller: bool) -> Result<sr_input::KeyboardKeys, String> {
-    let sr = c_root.join("SR");
-    let cfg_dir = sr.join("CONFIG");
-    std::fs::create_dir_all(&cfg_dir).map_err(|e| e.to_string())?;
-    if is_screamer1(game) {
-        return prepare_screamer1(&sr, game, controller);
-    }
-    let screamer_cfg = sr.join("SCREAMER.CFG");
-    if !screamer_cfg.exists() {
-        // install path, CD path, data path, install type — as written by INSTL.EXE for a
-        // full installation (the data path equals the install path).
-        std::fs::write(&screamer_cfg, b"C:\\SR\nD:\\\nC:\\SR\nn\n").map_err(|e| e.to_string())?;
-        log::write(Level::Info, format_args!("created {}", screamer_cfg.display()));
-    }
-    let controls = cfg_dir.join("CONTROLS.CFG");
-    // the default controls: on the CD, or in the installed game's folder
-    let defaults = if game.is_dir() {
-        std::fs::read(game.join("CONFIG").join("DEFCTRL.CFG")).map_err(|e| format!("CONFIG\\DEFCTRL.CFG: {e}"))?
-    } else {
-        let d = sr_disc::Disc::open(game).map_err(|e| e.to_string())?;
-        let fs = d.filesystem().map_err(|e| e.to_string())?;
-        match fs.lookup("CONFIG\\DEFCTRL.CFG") {
-            Ok(Some(e)) => fs.read_file(&e).map_err(|e| e.to_string())?,
-            _ => return Err("CONFIG\\DEFCTRL.CFG not found on the disc".into()),
-        }
-    };
-    let keys = configure_controls(&controls, &defaults, controller)?;
-    // 160-byte record written by DRV\ST.EXE (fields partly known, docs/re/strt3fx.md).
-    // +08: digital sound device (HMI ID; E016h = Sound Blaster 16), +10/+14/+18: its port,
-    // IRQ and DMA. The device only selects the code path: sound goes to the native mixer.
-    let setup = cfg_dir.join("SETUP.CFG");
-    let mut s = match std::fs::read(&setup) {
-        Ok(b) if b.len() == 160 => b,
-        _ => vec![0u8; 160],
-    };
-    for (off, v) in [(0x08usize, 0xe016u32), (0x10, 0x220), (0x14, 5), (0x18, 1)] {
-        s[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    }
-    std::fs::write(&setup, &s).map_err(|e| e.to_string())?;
-    Ok(keys)
-}
-
-/// Screamer (1995) installed in `game`: its `SCREAMER.CFG` and a 1328-byte `CONFIG\DEFCTRL.CFG` (Rally's
-/// and Screamer 2's are 1496 bytes).
-fn is_screamer1(game: &Path) -> bool {
+/// Screamer installed in `game`: its `SCREAMER.CFG` and a 1328-byte `CONFIG\DEFCTRL.CFG` (Screamer 2's and Screamer
+/// Rally's are 1496 bytes).
+fn is_screamer(game: &Path) -> bool {
     game.join("SCREAMER.CFG").is_file()
         && std::fs::metadata(game.join("CONFIG").join("DEFCTRL.CFG")).is_ok_and(|m| m.len() == 1328)
 }
 
-/// Screamer's install files, in `C:\SR` over its folder: `SCREAMER.CFG` (install path, CD path, data path,
-/// install type, separated by tabs as its installer wrote them) and `CONFIG\SETUP.CFG` (144 bytes from its
-/// SETUP program: +00 the digital sound device, HMI ID, E016h = Sound Blaster 16) with no digital device yet,
-/// as the runtime does not replace this older HMI library's sound functions. `CONFIG\CONTROLS.CFG`: player 1
-/// on the keyboard defaults, or on the analog joystick as for Rally (`configure_controls`).
-fn prepare_screamer1(sr: &Path, game: &Path, controller: bool) -> Result<sr_input::KeyboardKeys, String> {
-    use sr_runtime::joystick::controls_cfg::{screamer1, *};
+/// Screamer's install files, in `C:\SR` over its folder: `SCREAMER.CFG` (install path, CD path, data path, install
+/// type, separated by tabs as its installer wrote them) and `CONFIG\SETUP.CFG` (144 bytes from its SETUP program:
+/// `sound_cards`). `CONFIG\CONTROLS.CFG`: the player on the keyboard defaults, or on the analog joystick (the virtual
+/// gameport's) with its calibration. Returns the keyboard driving keys (merged into the joystick in controller mode).
+fn prepare_install(c_root: &Path, game: &Path, controller: bool) -> Result<sr_input::KeyboardKeys, String> {
+    use sr_runtime::joystick::controls_cfg::*;
+    let sr = c_root.join("SR");
+    std::fs::create_dir_all(sr.join("CONFIG")).map_err(|e| e.to_string())?;
     let defaults = std::fs::read(game.join("CONFIG").join("DEFCTRL.CFG")).map_err(|e| format!("CONFIG\\DEFCTRL.CFG: {e}"))?;
-    if defaults.len() != screamer1::SIZE {
+    if defaults.len() != SIZE {
         return Err(format!("CONFIG\\DEFCTRL.CFG has an unexpected size ({} bytes)", defaults.len()));
     }
     let controls = sr.join("CONFIG").join("CONTROLS.CFG");
     let mut cfg = match std::fs::read(&controls) {
-        Ok(c) if c.len() == screamer1::SIZE => c,
+        Ok(c) if c.len() == SIZE => c,
         _ => defaults.clone(),
     };
     let key = |action: usize| {
-        let e = &defaults[PLAYER1 + action * 0x1c..];
+        let e = &defaults[action * 0x1c..];
         let field = |i: usize| i32::from_le_bytes(e[i * 4..i * 4 + 4].try_into().unwrap());
         if field(0) == 1 && field(2) == 1 { field(6) as u8 } else { 0 }
     };
@@ -285,15 +214,15 @@ fn prepare_screamer1(sr: &Path, game: &Path, controller: bool) -> Result<sr_inpu
     };
     if controller {
         // virtual joystick: axis 0 steering, 1 accelerate, 3 brake; buttons 1 / 2 gears
-        set_binding(&mut cfg, PLAYER1, ACCELERATE, Binding::Axis { axis: 1, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, BRAKE, Binding::Axis { axis: 3, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, STEER_LEFT, Binding::Axis { axis: 0, dir: -1 });
-        set_binding(&mut cfg, PLAYER1, STEER_RIGHT, Binding::Axis { axis: 0, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, GEAR_UP, Binding::Button(1));
-        set_binding(&mut cfg, PLAYER1, GEAR_DOWN, Binding::Button(2));
-        calibrate_device0_at(&mut cfg, screamer1::CALIBRATION, screamer1::PORTS);
+        set_binding(&mut cfg, ACCELERATE, Binding::Axis { axis: 1, dir: 1 });
+        set_binding(&mut cfg, BRAKE, Binding::Axis { axis: 3, dir: 1 });
+        set_binding(&mut cfg, STEER_LEFT, Binding::Axis { axis: 0, dir: -1 });
+        set_binding(&mut cfg, STEER_RIGHT, Binding::Axis { axis: 0, dir: 1 });
+        set_binding(&mut cfg, GEAR_UP, Binding::Button(1));
+        set_binding(&mut cfg, GEAR_DOWN, Binding::Button(2));
+        calibrate_device0(&mut cfg);
     } else {
-        cfg[..screamer1::CALIBRATION].copy_from_slice(&defaults[..screamer1::CALIBRATION]);
+        cfg[..CALIBRATION].copy_from_slice(&defaults[..CALIBRATION]);
     }
     std::fs::write(&controls, &cfg).map_err(|e| format!("cannot write {}: {e}", controls.display()))?;
     log::write(
@@ -310,14 +239,14 @@ fn prepare_screamer1(sr: &Path, game: &Path, controller: bool) -> Result<sr_inpu
         Ok(b) if b.len() == 144 => b,
         _ => return Err("CONFIG\\SETUP.CFG: not Screamer's (144 bytes)".into()),
     };
-    screamer1_sound(&mut s);
+    sound_cards(&mut s);
     std::fs::write(&setup, &s).map_err(|e| e.to_string())?;
-    log::write(Level::Info, format_args!("Screamer (1995): {} written, digital device {:#x}", setup.display(), u32::from_le_bytes(s[0..4].try_into().unwrap())));
+    log::write(Level::Info, format_args!("{} written, digital device {:#x}", setup.display(), u32::from_le_bytes(s[0..4].try_into().unwrap())));
     Ok(keys)
 }
 
-/// The sound cards in Screamer's `SETUP.CFG` record, whatever its SETUP program was told.
-fn screamer1_sound(s: &mut [u8]) {
+/// The sound cards in the `SETUP.CFG` record, whatever Screamer's SETUP program was told.
+fn sound_cards(s: &mut [u8]) {
     // the digital device: a Sound Blaster 16 (E016h, the CD installer's choice) for the native mixer (the runtime
     // replaces the HMI digital library); earlier builds wrote 0 here (no sound effects)
     if u32::from_le_bytes(s[0..4].try_into().unwrap()) == 0 {
@@ -326,52 +255,6 @@ fn screamer1_sound(s: &mut [u8]) {
     // the music device: none = the CD (SETUP's default). With a MIDI card here (A001h, ...) the game turns its CD
     // music off and starts HMI's MIDI driver, which cannot run: a crash at the start (link e66c9, issue #4)
     s[0x18..0x1c].fill(0);
-}
-
-/// Player 1's controls in `CONFIG\CONTROLS.CFG`, as `DRV\ST.EXE` would write them: the
-/// keyboard defaults, or the analog joystick (the virtual gameport joystick) with its
-/// calibration. Player 2 (split screen) is left as it is.
-fn configure_controls(path: &Path, defaults: &[u8], controller: bool) -> Result<sr_input::KeyboardKeys, String> {
-    use sr_runtime::joystick::controls_cfg::*;
-    if defaults.len() != SIZE {
-        return Err(format!("DEFCTRL.CFG has an unexpected size ({} bytes)", defaults.len()));
-    }
-    let mut cfg = match std::fs::read(path) {
-        Ok(c) if c.len() == SIZE => c,
-        _ => defaults.to_vec(),
-    };
-    // keyboard keys of the default player-1 bindings
-    let key = |action: usize| {
-        let e = &defaults[PLAYER1 + action * 0x1c..];
-        let field = |i: usize| i32::from_le_bytes(e[i * 4..i * 4 + 4].try_into().unwrap());
-        if field(0) == 1 && field(2) == 1 { field(6) as u8 } else { 0 }
-    };
-    let keys = sr_input::KeyboardKeys {
-        accelerate: key(ACCELERATE),
-        brake: key(BRAKE),
-        left: key(STEER_LEFT),
-        right: key(STEER_RIGHT),
-        gear_up: key(GEAR_UP),
-        gear_down: key(GEAR_DOWN),
-    };
-    if controller {
-        // virtual joystick: axis 0 steering, 1 accelerate, 3 brake; buttons 1 / 2 gears
-        set_binding(&mut cfg, PLAYER1, ACCELERATE, Binding::Axis { axis: 1, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, BRAKE, Binding::Axis { axis: 3, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, STEER_LEFT, Binding::Axis { axis: 0, dir: -1 });
-        set_binding(&mut cfg, PLAYER1, STEER_RIGHT, Binding::Axis { axis: 0, dir: 1 });
-        set_binding(&mut cfg, PLAYER1, GEAR_UP, Binding::Button(1));
-        set_binding(&mut cfg, PLAYER1, GEAR_DOWN, Binding::Button(2));
-        calibrate_device0(&mut cfg);
-    } else {
-        cfg[PLAYER1..PLAYER2].copy_from_slice(&defaults[PLAYER1..PLAYER2]);
-    }
-    std::fs::write(path, &cfg).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    log::write(
-        Level::Info,
-        format_args!("{}: player 1 uses the {}", path.display(), if controller { "analog joystick (controller)" } else { "keyboard" }),
-    );
-    Ok(keys)
 }
 
 /// The system allocator, noting a failed request (size, alignment, backtrace) in `alloc_fail.txt` before
@@ -409,7 +292,7 @@ unsafe impl std::alloc::GlobalAlloc for NotingAlloc {
 static ALLOC: NotingAlloc = NotingAlloc;
 
 fn note_alloc_failure(size: usize, align: usize) {
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static BUSY: AtomicBool = AtomicBool::new(false);
     if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -420,8 +303,9 @@ fn note_alloc_failure(size: usize, align: usize) {
 
 fn main() -> ExitCode {
     // Screamer's timing (its frame timer, the menus' waits, 60 fps) is built on the cooperative timer: without it the
-    // game crawled under Wine (62 frames in 40 s) and crashed to the desktop on Windows. On always, not only by the Deck's launch options (still
-    // overridable for tests). Set before any thread starts, and inherited by the launcher's child process.
+    // game crawled under Wine (62 frames in 40 s) and crashed to the desktop on Windows. On
+    // always, not only by the Deck's launch options (still overridable for tests). Set before any thread starts, and
+    // inherited by the launcher's child process.
     if std::env::var_os("SR_COOPERATIVE_TIMER").is_none() {
         unsafe { std::env::set_var("SR_COOPERATIVE_TIMER", "1") };
     }
@@ -432,7 +316,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
-            firstrun::message(&e, true);
+            message::error(&e);
             return ExitCode::from(2);
         }
     };
@@ -457,14 +341,14 @@ fn main() -> ExitCode {
     }
     // the game: named on the command line, or found beside the program
     let read = settings.to_ini();
-    let (disc, cd) = if let Some(folder) = args.folder.clone() {
+    let (game, cd) = if let Some(folder) = args.folder.clone() {
         log::write(Level::Info, format_args!("game folder: {} (CD: {})", folder.display(), args.disc.as_ref().map_or("none".into(), |d| d.display().to_string())));
         (folder, args.disc.clone())
     } else {
         log::write(Level::Error, format_args!("no Screamer game: {}", args.problem.as_deref().unwrap_or("nothing found beside the program")));
         log::flush();
         let problem = args.problem.clone().unwrap_or_else(|| "No Screamer game found.".into());
-        firstrun::message_as("Screamer", &format!("{problem}\n\n{SCREAMER_NEEDS}"), true);
+        message::error(&format!("{problem}\n\n{SCREAMER_NEEDS}"));
         return ExitCode::FAILURE;
     };
     // a settings file from an older version lacks the newer options: write it again (with
@@ -497,15 +381,15 @@ fn main() -> ExitCode {
         }
     };
     let c_root = args.data.join("C");
-    let keys = match prepare_install(&c_root, &disc, controller) {
+    let keys = match prepare_install(&c_root, &game, controller) {
         Ok(k) => k,
         Err(e) => {
             log::write(Level::Error, format_args!("cannot prepare the game folder: {e}"));
             return ExitCode::FAILURE;
         }
     };
-    // SR_HEADLESS=1 (diagnostics): no window, no Direct3D, no sound -- the game runs on the null Glide
-    // backend for --seconds, with scripted keys (--keys); for testing under Wine where no window may be opened
+    // SR_HEADLESS=1 (diagnostics): no window, no Direct3D, no sound -- the game runs without a
+    // renderer for --seconds, with scripted keys (--keys); for testing under Wine where no window may be opened
     if std::env::var_os("SR_HEADLESS").is_some() {
         if std::env::var_os("SR_DETERMINISTIC").is_some() {
             sr_runtime::time::set_deterministic(true);
@@ -523,20 +407,15 @@ fn main() -> ExitCode {
         }
         log::write(Level::Info, format_args!("headless: null renderer, no sound"));
         let cfg = sr_runtime::Config {
-            disc,
+            folder: game,
             cd,
             c_root,
             exe: args.exe,
-            env: Vec::new(),
             run_for: args.seconds.map(std::time::Duration::from_secs_f64),
             backend: None,
             audio: None,
-            options: sr_runtime::GameOptions {
-                draw_distance: sr_runtime::widescreen::MAX_DRAW_DISTANCE,
-                unlock_all: settings.unlock_all,
-                interpolate: false,
-                fps_cap: settings.fps_cap,
-            },
+            interpolate: false,
+            fps_cap: settings.fps_cap,
         };
         let result = sr_runtime::boot(cfg);
         match &result {
@@ -564,23 +443,6 @@ fn main() -> ExitCode {
     };
     let crt = sr_crt::CrtLive::new(settings.crt_live(), crt_pack);
     crt_menu::set_data(&args.data);
-    // the visibility editor (`docs/05-visibility-editor.md`): the game runs as its game window;
-    // edits are saved in (and, in normal play too, read from) <data>\visibility
-    sr_runtime::visedit::set_dir(args.data.clone());
-    #[cfg(feature = "vis-editor")]
-    if args.vis_editor {
-        sr_runtime::visedit::set_tool_mode(true);
-        log::write(Level::Info, format_args!("visibility editor: tool mode"));
-        // the editor window (crates/sr-viseditor): its own thread, window and Direct3D
-        // device; it opens next to the game's window and closing it leaves the game running
-        if let Err(e) = sr_viseditor::spawn() {
-            log::write(Level::Error, format_args!("visibility editor: cannot start the window: {e}"));
-        }
-    }
-    #[cfg(not(feature = "vis-editor"))]
-    if args.vis_editor {
-        log::write(Level::Warn, format_args!("--vis-editor: this build has no visibility editor (feature vis-editor)"));
-    }
     // the settings overlay (F12 / controller Back) and what its changes reach
     let overlay: sr_render::overlay::SharedMenu = Arc::new(Mutex::new(menu::build(&settings, &crt)));
     let menu_ctx: Arc<OnceLock<menu::Context>> = Arc::new(OnceLock::new());
@@ -589,12 +451,12 @@ fn main() -> ExitCode {
     // while it is open, otherwise to the guest (and the keyboard merge).
     let key_event = {
         let (overlay, menu_ctx, keyboard_cell, crt) = (overlay.clone(), menu_ctx.clone(), keyboard_cell.clone(), crt.clone());
-        let after_e0 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let after_e0 = Arc::new(AtomicBool::new(false));
         move |sc: u8| {
             // CRT emulation's hold key (ShaderGlass's hold-Tab): while it is down the game is
             // shown without the shader; never passed to the game (pressed while the settings
             // are open it is theirs; released, always the end of the hold)
-            let extended = after_e0.swap(sc == 0xe0, std::sync::atomic::Ordering::Relaxed);
+            let extended = after_e0.swap(sc == 0xe0, Relaxed);
             let (hold, active) = {
                 let s = crt.settings.lock().unwrap();
                 (s.hold_scancode(), s.active)
@@ -602,11 +464,11 @@ fn main() -> ExitCode {
             if hold != 0 && active && sc != 0xe0 && !extended && sc & 0x7f == hold {
                 let down = sc & 0x80 == 0;
                 if !down {
-                    crt.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+                    crt.hold.store(false, Relaxed);
                     return;
                 }
                 if !overlay.lock().unwrap().open {
-                    crt.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crt.hold.store(true, Relaxed);
                     return;
                 }
             }
@@ -631,7 +493,7 @@ fn main() -> ExitCode {
                         crt_menu::closed(ctx, &mut m);
                     }
                 }
-                sr_runtime::events::MENU_OPEN.store(m.open, std::sync::atomic::Ordering::Relaxed);
+                sr_runtime::events::MENU_OPEN.store(m.open, Relaxed);
                 (taken, !was_open && m.open)
             };
             let keyboard = keyboard_cell.get();
@@ -652,16 +514,13 @@ fn main() -> ExitCode {
             if next_view(sc) {
                 return;
             }
-            // the controller's map zoom input (`mirror`, Screamer Rally's name): the game's M key, held for a few frames
-            if sc == sr_input::MIRROR_KEY {
+            // the controller's map zoom input: the game's M key, held for a few frames
+            if sc == sr_input::MAP_KEY {
                 sr_runtime::events::push_scancode(0x32);
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                     sr_runtime::events::push_scancode(0x32 | 0x80);
                 });
-                return;
-            }
-            if sc == sr_input::MIRROR_KEY | 0x80 {
                 return;
             }
             if let Some(kb) = keyboard {
@@ -671,7 +530,7 @@ fn main() -> ExitCode {
         }
     };
     let input = sr_input::start(
-        sr_input::InputConfig { pad: pad.clone(), keyboard: controller.then_some(keys), menu_keys: settings.menu_buttons, script, rumble: controller },
+        sr_input::InputConfig { pad: pad.clone(), keyboard: controller.then_some(keys), menu_keys: settings.menu_buttons, script },
         Box::new(|j, connected| sr_runtime::joystick::GAMEPORT.set(j.axes, j.buttons, connected)),
         Box::new(key_event.clone()),
         Box::new(|msg| log::write(Level::Info, format_args!("input: {msg}"))),
@@ -682,20 +541,12 @@ fn main() -> ExitCode {
         sr_runtime::time::set_deterministic(true);
     }
     sr_render::window::init_dpi();
-    sr_runtime::widescreen::MENUS_WIDE.store(settings.wide_menus, std::sync::atomic::Ordering::Relaxed);
-    sr_runtime::pacing::set_rate(settings.simulation_rate);
-    sr_runtime::visibility::set_mode(std::env::var("SR_VISIBILITY").ok().and_then(|v| v.parse().ok()).unwrap_or(settings.visibility));
-    sr_runtime::conditions::set(std::env::var("SR_CONDITION").ok().and_then(|v| v.parse().ok()).unwrap_or(settings.conditions));
-    sr_runtime::lod::set_forced(std::env::var("SR_DETAIL").map(|v| v != "0").unwrap_or(settings.max_detail));
-    sr_runtime::subpixel::set_enabled(std::env::var("SR_PRECISE").map(|v| v != "0").unwrap_or(settings.precise_geometry));
-    sr_runtime::interp::set_fps_cap(menu::live_fps_cap(&settings));
-    // graphics.renderer (SR_NATIVE=1 / 0 overrides it; read at each race start)
-    sr_runtime::native::frame::set_requested(session_native_renderer(settings.native_renderer));
-    // graphics.camera_collision (SR_CAMERA_COLLISION=1 / 0 overrides it)
-    sr_runtime::native::camera::set_enabled(settings.camera_collision);
+    // graphics.renderer (read at each race's start; SR_S1_NATIVE=1 / 0 overrides it)
+    sr_runtime::profile::set_modern_renderer(settings.native_renderer);
+    sr_runtime::interp::set_vsync(settings.vsync);
     let key_sink = Box::new(key_event.clone());
-    let mode = if args.fullscreen { sr_render::window::WindowMode::Borderless } else { session_window_mode(settings.window) };
-    let window = match sr_render::window::spawn(game_title(&args.exe), settings.width, settings.height, mode, key_sink) {
+    let mode = if args.fullscreen { sr_render::window::WindowMode::Borderless } else { settings.window };
+    let window = match sr_render::window::spawn("Screamer Enhanced", settings.width, settings.height, mode, key_sink) {
         Ok(w) => w,
         Err(e) => {
             log::write(Level::Error, format_args!("cannot create the window: {e}"));
@@ -709,9 +560,7 @@ fn main() -> ExitCode {
         aspect: args.aspect.unwrap_or(settings.aspect),
         render_scale: settings.render_scale,
         exclusive_mode: settings.exclusive_resolution,
-        depth: std::env::var("SR_DEPTH").map(|v| v != "0").unwrap_or(settings.depth_buffer),
         show_fps: settings.show_fps,
-        grow_cracks: std::env::var("SR_PRECISE").map(|v| v != "0").unwrap_or(settings.precise_geometry),
         live: None,
         menu: Some(overlay.clone()),
         crt: Some(crt.clone()),
@@ -739,38 +588,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // the visibility editor: the player moves between the game's window (driving with the
-    // controller, which keeps reaching the game unfocused) and the editor's; a key held in the
-    // game's window when another window takes the focus never sees its release there: let go
-    // of the keys the game sees held
-    if sr_runtime::visedit::tool_mode() {
-        let (kb, hwnd) = (input.keyboard.clone(), window.hwnd);
-        std::thread::spawn(move || {
-            let mut front = true;
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let now = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize == hwnd;
-                if front && !now {
-                    let mut held = 0;
-                    for (code, down) in kb.snapshot().iter().enumerate() {
-                        if *down {
-                            kb.scancode(code as u8 | 0x80);
-                            sr_runtime::events::push_scancode(code as u8 | 0x80);
-                            held += 1;
-                        }
-                    }
-                    if held > 0 {
-                        log::write(Level::Info, format_args!("visibility editor: the game's window lost the focus: {held} held key(s) let go"));
-                    }
-                }
-                front = now;
-            }
-        });
-    }
     // closing the window ends the game
     let closed = window.closed.clone();
     std::thread::spawn(move || {
-        while !closed.load(std::sync::atomic::Ordering::Relaxed) {
+        while !closed.load(Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         log::write(Level::Info, format_args!("window closed"));
@@ -784,26 +605,18 @@ fn main() -> ExitCode {
         }
     }
     let cfg = sr_runtime::Config {
-        disc,
+        folder: game,
         cd,
         c_root,
         exe: args.exe,
-        env: Vec::new(),
         run_for: args.seconds.map(std::time::Duration::from_secs_f64),
         backend: Some(Box::new(backend)),
         audio: Some(audio),
-        options: sr_runtime::GameOptions {
-            // always the longest: the Modern Renderer and the extended lists draw what is in view
-            draw_distance: sr_runtime::widescreen::MAX_DRAW_DISTANCE,
-            unlock_all: settings.unlock_all,
-            // SR_INTERP=0 / 1 overrides the setting (diagnostics)
-            interpolate: std::env::var("SR_INTERP").map(|v| v != "0").unwrap_or(settings.interpolate),
-            fps_cap: settings.fps_cap,
-        },
+        // SR_INTERP=0 / 1 overrides the setting (diagnostics)
+        interpolate: std::env::var("SR_INTERP").map(|v| v != "0").unwrap_or(settings.interpolate),
+        fps_cap: settings.fps_cap,
     };
     let result = sr_runtime::boot(cfg);
-    // the game ended by itself: the controller's motors stop with it
-    sr_runtime::rumble::stop();
     match result {
         Ok(code) => {
             log::write(Level::Info, format_args!("game exited with status {code}"));
@@ -820,7 +633,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::screamer1_sound;
+    use super::sound_cards;
 
     fn field(s: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(s[at..at + 4].try_into().unwrap())
@@ -828,21 +641,21 @@ mod tests {
 
     /// SETUP's "Music card" set to a MIDI device (issue #4): the game must still get CD music.
     #[test]
-    fn screamer1_music_card_is_the_cd() {
+    fn the_music_card_is_the_cd() {
         let mut s = vec![0u8; 144];
         s[0..4].copy_from_slice(&0xe016u32.to_le_bytes());
         s[0x18..0x1c].copy_from_slice(&0xa001u32.to_le_bytes());
         s[0x40] = 9;
-        screamer1_sound(&mut s);
+        sound_cards(&mut s);
         assert_eq!(field(&s, 0x18), 0);
         assert_eq!(field(&s, 0), 0xe016);
         assert_eq!(s[0x40], 9, "the rest of the record is kept");
     }
 
     #[test]
-    fn screamer1_without_a_sound_card_gets_one() {
+    fn without_a_sound_card_it_gets_one() {
         let mut s = vec![0u8; 144];
-        screamer1_sound(&mut s);
+        sound_cards(&mut s);
         assert_eq!(field(&s, 0), 0xe016);
     }
 }

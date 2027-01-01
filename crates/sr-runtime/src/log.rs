@@ -21,16 +21,15 @@ pub enum Level {
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 static FILE: Mutex<Option<File>> = Mutex::new(None);
+/// When logging started: lines carry the seconds since then at `--log debug` and finer.
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 pub fn init(path: &std::path::Path, level: Level) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     *FILE.lock().unwrap() = File::create(path).ok();
-    LEVEL.store(level as u8, Ordering::Relaxed);
-}
-
-pub fn set_level(level: Level) {
+    START.get_or_init(std::time::Instant::now);
     LEVEL.store(level as u8, Ordering::Relaxed);
 }
 
@@ -49,7 +48,12 @@ pub fn write(level: Level, args: Arguments<'_>) {
         Level::Debug => "DEBUG",
         Level::Trace => "TRACE",
     };
-    let line = format!("{tag} {args}\n");
+    let line = match START.get() {
+        Some(t) if LEVEL.load(Ordering::Relaxed) >= Level::Debug as u8 => {
+            format!("{tag} {:8.3} {args}\n", t.elapsed().as_secs_f64())
+        }
+        _ => format!("{tag} {args}\n"),
+    };
     if let Ok(mut g) = FILE.try_lock() {
         if let Some(f) = g.as_mut() {
             let _ = f.write_all(line.as_bytes());

@@ -42,10 +42,8 @@ pub struct TimerEvent {
     /// Base ticks between calls and the countdown to the next one.
     pub divisor: u32,
     pub countdown: u32,
-    /// Registered by HMI driver code rather than the game (not run until audio HLE).
+    /// Registered by HMI driver code rather than the game (not run: `sos_digi` plays the sounds).
     pub internal: bool,
-    /// The callback ends in `retf` (older HMI SOS takes a far pointer: Screamer).
-    pub far: bool,
     pub calls: u64,
 }
 
@@ -78,7 +76,6 @@ fn shared() -> Arc<Mutex<Shared>> {
     SHARED.get_or_init(Arc::default).clone()
 }
 
-/// Queue a PC scancode for the guest's keyboard interrupt (callable from any thread).
 /// The game is paused (settings overlay open): no timer ticks are issued, so game time
 /// does not jump when it continues.
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
@@ -87,16 +84,13 @@ pub static PAUSED: AtomicBool = AtomicBool::new(false);
 /// `profile::screamer::hold`).
 pub static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Hold interrupt delivery (ticks keep counting and are delivered afterwards): the runtime
-/// is running guest code of its own (an extra drawn frame).
-pub static DEFER: AtomicBool = AtomicBool::new(false);
-
+/// Queue a PC scancode for the guest's keyboard interrupt (callable from any thread).
 pub fn push_scancode(sc: u8) {
     shared().lock().unwrap().scancodes.push_back(sc);
 }
 
 /// Base rate of the HMI timer: the PIT reload HMI programs for a 100 Hz event.
-pub const HMI_BASE_HZ: f64 = 1_193_182.0 / 11_931.0;
+pub const BASE_HZ: f64 = 1_193_182.0 / 11_931.0;
 
 impl Scheduler {
     pub fn new(code_lo: u32, code_hi: u32, vif: Arc<AtomicBool>) -> Scheduler {
@@ -111,7 +105,7 @@ impl Scheduler {
             shared: shared(),
             code: (code_lo, code_hi),
             vif,
-            base_hz: HMI_BASE_HZ,
+            base_hz: BASE_HZ,
             delivered: Arc::default(),
             busy_retries: Arc::default(),
             stop: Arc::default(),
@@ -120,16 +114,12 @@ impl Scheduler {
         }
     }
 
+    /// A periodic event; its callback returns with `retf` (the library takes a far pointer).
     pub fn register(&self, rate_hz: u32, callback: u32, internal: bool) -> u32 {
-        self.register_call(rate_hz, callback, internal, false)
-    }
-
-    /// `far`: the callback returns with `retf`.
-    pub fn register_call(&self, rate_hz: u32, callback: u32, internal: bool, far: bool) -> u32 {
         let mut s = self.shared.lock().unwrap();
         let handle = (0..16).find(|h| !s.events.iter().any(|e| e.handle == *h)).unwrap_or(15);
         let divisor = ((self.base_hz / rate_hz.max(1) as f64).round() as u32).max(1);
-        s.events.push(TimerEvent { handle, rate_hz, callback, divisor, countdown: divisor, internal, far, calls: 0 });
+        s.events.push(TimerEvent { handle, rate_hz, callback, divisor, countdown: divisor, internal, calls: 0 });
         handle
     }
 
@@ -156,10 +146,6 @@ impl Scheduler {
 
     pub fn rate_of(&self, handle: u32) -> Option<u32> {
         self.shared.lock().unwrap().events.iter().find(|e| e.handle == handle).map(|e| e.rate_hz)
-    }
-
-    pub fn push_scancode(&self, sc: u8) {
-        self.shared.lock().unwrap().scancodes.push_back(sc);
     }
 
     /// Start the PIT thread for the calling (guest) thread.
@@ -236,7 +222,7 @@ impl Pit {
             ticks_issued = due;
             self.shared.lock().unwrap().pending_ticks += new_ticks as u32;
             let (want_timer, want_kbd) = self.owed();
-            if (want_timer || want_kbd) && !DEFER.load(Ordering::Relaxed) {
+            if want_timer || want_kbd {
                 self.try_deliver(want_timer, want_kbd);
             }
             let (still_timer, still_kbd) = self.owed();
@@ -296,7 +282,7 @@ impl Pit {
     /// Run every pending tick's due callbacks, in order.
     fn run_ticks(&self, cw: u16) {
         loop {
-            let due: Vec<(u32, u32)> = {
+            let due: Vec<u32> = {
                 let mut s = self.shared.lock().unwrap();
                 if s.pending_ticks == 0 {
                     break;
@@ -309,14 +295,14 @@ impl Pit {
                         e.countdown = e.divisor;
                         if !e.internal {
                             e.calls += 1;
-                            due.push((e.callback, if e.far { 2 } else { 0 }));
+                            due.push(e.callback);
                         }
                     }
                 }
                 due
             };
-            for (cb, mode) in due {
-                unsafe { crate::guest::call_on_stack(cb, self.stack.1, mode, cw as u32) };
+            for cb in due {
+                unsafe { crate::guest::call_on_stack(cb, self.stack.1, 2, cw as u32) };
             }
         }
     }
@@ -338,12 +324,6 @@ impl Pit {
         m.set_vif(false);
         unsafe { crate::guest::call_on_stack(handler, self.stack.1, 1, cw as u32) };
         m.set_vif(true);
-        static OBSERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *OBSERVE.get_or_init(|| std::env::var_os("SR_OBSERVE_INPUT").is_some()) {
-            let live = unsafe { crate::mem::rd8(m.img.link(0x50330 + (sc as u32 & 0x7f))) };
-            // the game's key table (50330h) entry for this key after its handler ran
-            crate::info!("IRQ1 {sc:#04x} -> {}: key[{:#x}] = {live}", m.where_(handler), sc & 0x7f);
-        }
     }
 }
 
@@ -385,7 +365,7 @@ impl Scheduler {
             let mut anchor = now;
             if let Some((previous, delivered)) = last.get() {
                 if ticks == delivered {
-                    let period = Duration::from_secs_f64(1.0 / HMI_BASE_HZ);
+                    let period = Duration::from_secs_f64(1.0 / BASE_HZ);
                     let elapsed = now.duration_since(previous).min(Duration::from_millis(100));
                     let due = (elapsed.as_nanos() / period.as_nanos()) as u32;
                     if due > 0 {
@@ -428,7 +408,7 @@ impl Scheduler {
                 self.shared.lock().unwrap().scancodes.push_back(sc);
             }
             // timer callbacks due on this tick
-            let due: Vec<(u32, u32)> = {
+            let due: Vec<u32> = {
                 let mut s = self.shared.lock().unwrap();
                 let mut due = Vec::new();
                 for e in s.events.iter_mut() {
@@ -437,7 +417,7 @@ impl Scheduler {
                         e.countdown = e.divisor;
                         if !e.internal {
                             e.calls += 1;
-                            due.push((e.callback, if e.far { 2 } else { 0 }));
+                            due.push(e.callback);
                         }
                     }
                 }
@@ -455,8 +435,8 @@ impl Scheduler {
                 call(handler, 1);
                 m.set_vif(true);
             }
-            for (cb, mode) in due {
-                call(cb, mode);
+            for cb in due {
+                call(cb, 2);
             }
             self.delivered.fetch_add(1, Ordering::Relaxed);
         }

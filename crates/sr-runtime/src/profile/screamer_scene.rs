@@ -1,6 +1,6 @@
-//! Stage 4: Screamer's world as a scene for the native renderer (`sr_scene`), read from the game's memory.
+//! Screamer's world as a scene for the native renderer (`sr_scene`), read from the game's memory.
 //!
-//! Screamer's engine is the ancestor of Rally's (`docs/re/native/world.md`, `polygons.md`): the same grid of
+//! Screamer's engine is the ancestor of Screamer Rally's (`docs/re/native/world.md`, `polygons.md`): the same grid of
 //! cells with two object lists, 40h-byte objects, models with parts (one detail level only), parts with a
 //! vertex list (+1Ch), a texture-coordinate table (+24h, 6 bytes per vertex, indexed by the vertex offset) and
 //! 16 polygon orders (+28h), polygons with a material word (+4, a byte offset into the material table), a vertex
@@ -11,15 +11,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::Machine;
 use crate::cpu::HookFrame;
 use crate::hooks::HookResult;
 use crate::mem;
-use crate::native::scene::{AnimSource, Blend, BlendFactor, Cull, Instance, Layer, Material, Mesh, MeshRange, Mipmaps, SceneData, TexAnim, TexFormat, TexGen, TextureData, Transform, Vertex};
-use crate::native::transforms::{Affine, rotation};
+use sr_scene::{AnimSource, Blend, BlendFactor, Cull, Instance, Layer, Material, Mesh, MeshRange, Mipmaps, SceneData, TexAnim, TexFormat, TexGen, TextureData, Transform, Vertex};
+use crate::transforms::{Affine, rotation};
 
-/// Link addresses and projection of one program (STARTH, or STARTL by `tools2/h2l.py`).
+/// Link addresses and projection of one program (STARTH or STARTL).
 #[derive(Clone, Copy, Debug)]
 pub struct Addrs {
     /// Row table pointer of the world grid.
@@ -153,8 +154,15 @@ pub fn install(m: &mut Machine, startl: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The world through the native renderer (the Modern Renderer): by the renderer setting
-/// (`native::frame::requested`), read at each race's start. `SR_S1_NATIVE` (tests) overrides it: `0` off (the
+/// The renderer setting: the Modern Renderer (the native view), else the game's own picture.
+static MODERN: AtomicBool = AtomicBool::new(false);
+
+/// Ask for the Modern Renderer, or the game's own picture. Takes effect at the next race.
+pub fn set_modern_renderer(on: bool) {
+    MODERN.store(on, Ordering::Relaxed);
+}
+
+/// The world through the native renderer: by the renderer setting, read at each race's start. `SR_S1_NATIVE` (tests) overrides it: `0` off (the
 /// hooks not even installed), anything else on.
 fn native_override() -> Option<bool> {
     static V: OnceLock<Option<bool>> = OnceLock::new();
@@ -912,9 +920,9 @@ fn object_transform(o: u32) -> Transform {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The native view under the game's picture (stage 4, STARTH)
+// The native view under the game's picture (STARTH)
 
-/// Palette indices the track textures never use (stage 3's dump of the attract track), candidates for the
+/// Palette indices the track textures never use (from a dump of the attract track), candidates for the
 /// "3D here" key: the one least seen in the game's own pictures before the native view starts.
 const KEY_CANDIDATES: [u8; 11] = [175, 184, 185, 186, 187, 188, 189, 190, 200, 201, 202];
 
@@ -1078,7 +1086,7 @@ fn world_draw(m: &mut Machine, f: &mut HookFrame, tramp: u32) -> HookResult {
     let now = crate::vga::frames_shown();
     let on = with_native(|n| {
         if n.last_world.is_none_or(|l| now.wrapping_sub(l) > 30) {
-            n.on = native_override().unwrap_or_else(crate::native::frame::requested);
+            n.on = native_override().unwrap_or_else(|| MODERN.load(Ordering::Relaxed));
             crate::info!("s1 native: race start, {}", if n.on { "Modern Renderer" } else { "original software renderer" });
         }
         n.last_world = Some(now);
@@ -1365,7 +1373,7 @@ fn sky_texture(m: &Machine, a: &Addrs) -> Option<TextureData> {
 
 /// At every shown frame (`vga::frame`): upload a new scene, draw the native view of the frame the picture
 /// shows, and give the key its pixels carry where the world goes.
-fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u8]) -> Option<crate::vga::Layer> {
+fn underlay(b: &mut dyn crate::backend::Backend, size: (u32, u32), pixels: &mut [u8]) -> Option<crate::vga::Layer> {
     let a = addrs()?;
     let mut g = NATIVE.lock().unwrap();
     let n = g.get_or_insert_with(Native::default);
@@ -1381,7 +1389,7 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     }
     if let Some((key, scene)) = &n.built {
         if n.uploaded != Some(*key) && !n.failed {
-            match b.native_scene(scene) {
+            match b.scene(scene) {
                 Ok(()) => {
                     n.uploaded = Some(*key);
                     if n.key.is_none() {
@@ -1452,7 +1460,7 @@ fn underlay(b: &mut dyn crate::glide::Backend, size: (u32, u32), pixels: &mut [u
     }
     let fd = frame_data(a, &fs, n.sky_texture, &src.unwrap_or(dac));
     n.frames += 1;
-    if let Err(e) = b.native_frame(&fd).and_then(|_| b.native_view(&fd, 0).map(|_| ())) {
+    if let Err(e) = b.view(&fd) {
         crate::warn!("s1 native: {e}");
         return None;
     }
@@ -1600,8 +1608,8 @@ fn eye_of(cam: [i32; 6]) -> [f64; 3] {
 /// The view of a frame: the engine's camera (its view matrix, camera +48h, is built from `7FFh - angle`, STARTH
 /// `82c9d`, `8b66a`: the rotation of the angles plus one unit each, transposed), the eye `EYE` behind it, STARTH's
 /// projection; the sky as `83ca8` draws it.
-fn frame_data(a: &Addrs, fs: &FrameState, sky_tex: Option<u32>, dac: &[[u8; 3]; 256]) -> crate::native::scene::FrameData {
-    use crate::native::scene::{Camera, FrameData, Projection, Sky, View};
+fn frame_data(a: &Addrs, fs: &FrameState, sky_tex: Option<u32>, dac: &[[u8; 3]; 256]) -> sr_scene::FrameData {
+    use sr_scene::{Camera, FrameData, Projection, Sky, View};
     let c = fs.cam_f.unwrap_or(fs.cam.map(|v| v as f64));
     let r = rotation([c[0] + 1.0, c[1] + 1.0, c[2] + 1.0]);
     let pos = [0, 1, 2].map(|i| c[3 + i] + EYE * r[i][2]);

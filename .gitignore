@@ -26,3 +26,7 @@ dist/
 
 # Agent worktrees (Claude Code)
 .claude/worktrees/
+
+# The installed game and its CD image, if the program is run from here
+/SCREAMER/
+/disc/

@@ -1,6 +1,6 @@
 [package]
 name = "srtool"
-description = "Developer tool: inspect the Screamer Rally disc and executables"
+description = "Developer tool: inspect the game's disc and executables, build the CRT shader pack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

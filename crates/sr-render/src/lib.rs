@@ -1,4 +1,4 @@
-//! Window and Direct3D 11 renderer for the native Glide implementation.
+//! Window and Direct3D 11 renderer.
 
 mod d3d;
 pub mod display;

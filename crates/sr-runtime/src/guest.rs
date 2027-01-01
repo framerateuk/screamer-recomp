@@ -138,7 +138,7 @@ pub(crate) fn guest_fs_loaded(sel: u16) {
 ///
 /// FS must hold the thread block for any runtime code (Windows and Rust's thread-locals read it). The
 /// guest's loads of emulated selectors trap and leave FS alone, but a load of a real one (the flat data
-/// selector: Screamer's `mov ds, ax / ... / mov fs, ax`) does not: such a value is taken back here
+/// selector: the game's `mov ds, ax / ... / mov fs, ax`) does not: such a value is taken back here
 /// before anything else runs, and becomes the guest's virtual FS (`hook_dispatch`).
 #[unsafe(naked)]
 pub unsafe extern "C" fn hook_common() {
@@ -169,9 +169,9 @@ pub unsafe extern "C" fn hook_common() {
 }
 
 /// Call guest code at `func` on another stack (the interrupt stack), with the guest's
-/// x87 control word loaded for the duration. `mode` 0 = plain `call` (HMI event
-/// callbacks), 1 = interrupt frame (`pushfd; push cs; call`) for handlers ending in `iretd`,
-/// 2 = far call (`push cs; call`) for callbacks ending in `retf` (older HMI SOS: Screamer).
+/// x87 control word loaded for the duration. `mode` 0 = plain `call`,
+/// 1 = interrupt frame (`pushfd; push cs; call`) for handlers ending in `iretd`, 2 = far call
+/// (`push cs; call`) for callbacks ending in `retf` (the HMI timer's).
 /// All host callee-saved registers and the host control word are restored.
 #[unsafe(naked)]
 pub unsafe extern "C" fn call_on_stack(func: u32, stack_top: u32, mode: u32, fpu_cw: u32) {
@@ -220,44 +220,6 @@ pub unsafe extern "C" fn call_on_stack(func: u32, stack_top: u32, mode: u32, fpu
         "fldcw word ptr [esp]",
         "add esp, 4",
         "pop esp",
-        "pop edi",
-        "pop esi",
-        "pop ebx",
-        "pop ebp",
-        "ret",        teb = sym TEB_SEL,
-        guest_fs = sym GUEST_FS,
-    )
-}
-
-/// Call guest code at `func` from a hook handler (on the guest thread and stack) with
-/// Watcom register arguments; returns EAX. The guest preserves the other registers.
-#[unsafe(naked)]
-pub unsafe extern "C" fn call_guest(func: u32, eax: u32, edx: u32, ebx: u32, ecx: u32) -> u32 {
-    naked_asm!(
-        "push ebp",
-        "push ebx",
-        "push esi",
-        "push edi",
-        "mov esi, dword ptr [esp + 20]",
-        "mov eax, dword ptr [esp + 24]",
-        "mov edx, dword ptr [esp + 28]",
-        "mov ebx, dword ptr [esp + 32]",
-        "mov ecx, dword ptr [esp + 36]",
-        "cld",
-        "call esi",
-        // the guest may leave a real selector in FS (see hook_common): take the thread block back
-        "push eax",
-        "mov eax, fs",
-        "cmp ax, word ptr [{teb}]",
-        "je 5f",
-        "cmp word ptr [{teb}], 0",
-        "je 5f",
-        "mov word ptr [{guest_fs}], ax",
-        "mov ax, word ptr [{teb}]",
-        "mov fs, ax",
-        "5:",
-        "pop eax",
-        "cld",
         "pop edi",
         "pop esi",
         "pop ebx",

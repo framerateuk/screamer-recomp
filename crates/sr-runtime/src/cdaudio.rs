@@ -1,9 +1,9 @@
 //! The CD-ROM drive as MSCDEX presents it: device-driver requests (`int 2Fh AX=1510h`),
 //! answered from the user's disc image.
 //!
-//! Data reads, the table of contents and the audio play state are complete. Audio output
-//! itself is added with the mixer (Phase 4); until then playback advances silently in real
-//! time, so the game's track-end detection and position queries behave as on hardware.
+//! Data reads, the table of contents and the audio tracks, which play through the mixer (`CdStream`). Without an audio
+//! device playback advances silently in real time, so the game's track-end detection and position queries behave as on
+//! hardware.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
